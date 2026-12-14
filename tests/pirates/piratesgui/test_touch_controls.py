@@ -313,6 +313,78 @@ class TouchControlsTests(unittest.TestCase):
         self.assertEqual(self.controls.frames['jump'].options['geom_color'], idle)
         self.assertEqual(self.controls.stick.options['pos'], (0, 0, 0))
 
+    def test_rapid_taps_on_buttons_leave_balanced_inputs(self):
+        # 25 rapid begin/end cycles (same pointer id reused) across two
+        # buttons must not leak inputs, stick presses, or messenger
+        # events, and the button feedback must return to idle.
+        idle = self.controls.frames['jump'].options['geom_color']
+        with patch.object(TouchControls.messenger, 'send') as send:
+            for _ in range(25):
+                self.controls._begin(7, *self.position('jump'))
+                self.assertTrue(self.inputState.isSet('jump'))
+                self.controls._end(7, 0, 0)
+                self.assertFalse(self.inputState.isSet('jump'))
+                self.controls._begin(7, *self.position('use'))
+                self.controls._end(7, 0, 0)
+        self.assertFalse(self.controls.touches)
+        self.assertFalse(self.controls.pressedInputs)
+        self.assertEqual(send.call_args_list,
+                         [unittest.mock.call('shift'),
+                          unittest.mock.call('shift-up')] * 25)
+        self.assertEqual(self.controls.frames['jump'].options['geom_color'], idle)
+
+    def test_pointer_id_reuse_after_end_starts_a_fresh_gesture(self):
+        # Android pointer ids are recycled: after end(3), a new begin(3)
+        # must behave exactly like a first touch, not resurrect the
+        # old gesture (e.g. a stale swipe origin).
+        self.controls._begin(3, *self.position('move', dz=0.1))
+        self.assertEqual(self.controls.touches[3][0], 'move')
+        self.controls._end(3, 0, 0)
+        self.controls._begin(3, *self.position('jump'))
+        self.assertEqual(self.controls.touches[3][0], 'jump')
+        self.assertTrue(self.inputState.isSet('jump'))
+        self.controls._end(3, 0, 0)
+        self.assertFalse(self.inputState.isSet('jump'))
+        self.assertFalse(self.controls.swipeOrigins)
+
+    def test_duplicate_begin_for_tracked_pointer_is_ignored(self):
+        # The engine converts a duplicate begin into a move, but a
+        # repeated begin delivered to Python must not double-fire a
+        # button press or steal the gesture to another control.
+        with patch.object(TouchControls.messenger, 'send') as send:
+            self.controls._begin(1, *self.position('use'))
+            self.controls._begin(1, *self.position('jump'))
+            self.assertEqual(self.controls.touches[1][0], 'use')
+            self.assertFalse(self.inputState.isSet('jump'))
+            self.controls._end(1, 0, 0)
+            self.controls._end(1, 0, 0)
+            self.assertEqual(send.call_args_list, [
+                unittest.mock.call('shift'), unittest.mock.call('shift-up')])
+
+    def test_cancel_after_end_and_unknown_pointer_events_are_noops(self):
+        with patch.object(TouchControls.messenger, 'send') as send:
+            self.controls._begin(1, *self.position('use'))
+            self.controls._end(1, 0, 0)
+            # Spurious cancel/end/move for finished or never-seen ids.
+            self.controls._end(1, 0, 0)      # cancel arrives via _end too
+            self.controls._end(99, 0, 0)
+            self.controls._move(99, *self.position('move', dx=0.2))
+            self.assertFalse(self.controls.touches)
+            self.assertEqual(send.call_args_list, [
+                unittest.mock.call('shift'), unittest.mock.call('shift-up')])
+
+    def test_drag_off_button_releases_exactly_once(self):
+        # Begin on USE, drag far off the button, lift: exactly one
+        # press and one release, never a second press at the new spot.
+        with patch.object(TouchControls.messenger, 'send') as send:
+            self.controls._begin(1, *self.position('use'))
+            self.controls._move(1, *self.position('move'))
+            self.assertEqual(self.controls.touches[1][0], 'use')
+            self.controls._end(1, 0, 0)
+            self.assertEqual(send.call_args_list, [
+                unittest.mock.call('shift'), unittest.mock.call('shift-up')])
+        self.assertFalse(self.controls.touches)
+
     def test_real_gui_and_input_state_preserve_hardware_input_on_destroy(self):
         from direct.controls import InputState
         from direct.gui.DirectGui import DirectFrame

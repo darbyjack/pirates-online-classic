@@ -1,3 +1,559 @@
+diff --git a/makepanda/makepanda.py b/makepanda/makepanda.py
+index d78766efe..23682acb6 100755
+--- a/makepanda/makepanda.py
++++ b/makepanda/makepanda.py
+@@ -4967,6 +4967,14 @@ if GetTarget() == 'android':
+     TargetAdd('org/panda3d/android/PandaActivity$2.class', opts=OPTS+['DEPENDENCYONLY'], input='PandaActivity.java')
+     TargetAdd('org/panda3d/android/PythonActivity.class', opts=OPTS, input='PythonActivity.java')
+     TargetAdd('org/panda3d/android/PythonActivity$ActivityResultListener.class', opts=OPTS+['DEPENDENCYONLY'], input='PythonActivity.java')
++    # POC host bridge (Pirates Online Classic Android build): IME proxy
++    # editor, connection, insets + audio-focus listeners, sync runnable.
++    TargetAdd('org/panda3d/android/POCAndroidBridge.class', opts=OPTS, input='POCAndroidBridge.java')
++    TargetAdd('org/panda3d/android/POCAudioFocusListener.class', opts=OPTS, input='POCAudioFocusListener.java')
++    TargetAdd('org/panda3d/android/POCInsetsListener.class', opts=OPTS, input='POCInsetsListener.java')
++    TargetAdd('org/panda3d/android/POCKeyboardConnection.class', opts=OPTS, input='POCKeyboardConnection.java')
++    TargetAdd('org/panda3d/android/POCKeyboardEditor.class', opts=OPTS, input='POCKeyboardEditor.java')
++    TargetAdd('org/panda3d/android/POCSyncRunnable.class', opts=OPTS, input='POCSyncRunnable.java')
+ 
+     TargetAdd('classes.dex', input='org/panda3d/android/NativeIStream.class')
+     TargetAdd('classes.dex', input='org/panda3d/android/NativeOStream.class')
+@@ -4975,6 +4983,12 @@ if GetTarget() == 'android':
+     TargetAdd('classes.dex', input='org/panda3d/android/PandaActivity$2.class')
+     TargetAdd('classes.dex', input='org/panda3d/android/PythonActivity.class')
+     TargetAdd('classes.dex', input='org/panda3d/android/PythonActivity$ActivityResultListener.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/POCAndroidBridge.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/POCAudioFocusListener.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/POCInsetsListener.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/POCKeyboardConnection.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/POCKeyboardEditor.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/POCSyncRunnable.class')
+ 
+     TargetAdd('p3android_composite1.obj', opts=OPTS, input='p3android_composite1.cxx')
+     TargetAdd('libp3android.dll', input='p3android_composite1.obj')
+diff --git a/panda/src/android/POCAndroidBridge.java b/panda/src/android/POCAndroidBridge.java
+new file mode 100644
+index 000000000..a9fbd12b3
+--- /dev/null
++++ b/panda/src/android/POCAndroidBridge.java
+@@ -0,0 +1,37 @@
++/**
++ * PANDA 3D SOFTWARE
++ * Copyright (c) Carnegie Mellon University.  All rights reserved.
++ *
++ * All use of this software is subject to the terms of the revised BSD
++ * license.  You should have received a copy of this license along
++ * with this source code in a file named "LICENSE."
++ *
++ * @file POCAndroidBridge.java
++ *
++ * Small shared helpers for the POC Android host classes.
++ */
++
++package org.panda3d.android;
++
++import java.io.UnsupportedEncodingException;
++
++public class POCAndroidBridge {
++    /** Encode as proper UTF-8 bytes for the JNI boundary (never
++     *  modified UTF-16 / CESU-8, so emoji survive into Python). */
++    public static byte[] utf8(String text) {
++        try {
++            return text.getBytes("UTF-8");
++        } catch (UnsupportedEncodingException e) {
++            // UTF-8 is guaranteed on Android; unreachable in practice.
++            return new byte[0];
++        }
++    }
++
++    public static String fromUtf8(byte[] bytes) {
++        try {
++            return new String(bytes, "UTF-8");
++        } catch (UnsupportedEncodingException e) {
++            return "";
++        }
++    }
++}
+diff --git a/panda/src/android/POCAudioFocusListener.java b/panda/src/android/POCAudioFocusListener.java
+new file mode 100644
+index 000000000..acdc5b633
+--- /dev/null
++++ b/panda/src/android/POCAudioFocusListener.java
+@@ -0,0 +1,24 @@
++/**
++ * PANDA 3D SOFTWARE
++ * Copyright (c) Carnegie Mellon University.  All rights reserved.
++ *
++ * All use of this software is subject to the terms of the revised BSD
++ * license.  You should have received a copy of this license along
++ * with this source code in a file named "LICENSE."
++ *
++ * @file POCAudioFocusListener.java
++ *
++ * Forwards Android audio-focus changes to native code, which emits
++ * poc-audio-focus-* events for the Python audio bridge.
++ */
++
++package org.panda3d.android;
++
++import android.media.AudioManager;
++
++public class POCAudioFocusListener implements AudioManager.OnAudioFocusChangeListener {
++    @Override
++    public void onAudioFocusChange(int focusChange) {
++        PandaActivity.nativeOnAudioFocus(focusChange);
++    }
++}
+diff --git a/panda/src/android/POCInsetsListener.java b/panda/src/android/POCInsetsListener.java
+new file mode 100644
+index 000000000..8d013f016
+--- /dev/null
++++ b/panda/src/android/POCInsetsListener.java
+@@ -0,0 +1,39 @@
++/**
++ * PANDA 3D SOFTWARE
++ * Copyright (c) Carnegie Mellon University.  All rights reserved.
++ *
++ * All use of this software is subject to the terms of the revised BSD
++ * license.  You should have received a copy of this license along
++ * with this source code in a file named "LICENSE."
++ *
++ * @file POCInsetsListener.java
++ *
++ * Reports system-bar / cutout / IME insets to native code as
++ * fractions of the decor size.  API 30+ only; instantiated by
++ * PandaActivity behind a Build.VERSION guard.
++ */
++
++package org.panda3d.android;
++
++import android.graphics.Insets;
++import android.view.View;
++import android.view.WindowInsets;
++
++public class POCInsetsListener implements View.OnApplyWindowInsetsListener {
++    @Override
++    public WindowInsets onApplyWindowInsets(View view, WindowInsets insets) {
++        Insets rect = insets.getInsets(WindowInsets.Type.systemBars()
++                | WindowInsets.Type.displayCutout()
++                | WindowInsets.Type.ime());
++        int width = view.getWidth();
++        int height = view.getHeight();
++        if (width > 0 && height > 0) {
++            PandaActivity.nativeOnInsets(
++                    rect.top / (float) height,
++                    rect.left / (float) width,
++                    rect.bottom / (float) height,
++                    rect.right / (float) width);
++        }
++        return insets;
++    }
++}
+diff --git a/panda/src/android/POCKeyboardConnection.java b/panda/src/android/POCKeyboardConnection.java
+new file mode 100644
+index 000000000..a0b78c92e
+--- /dev/null
++++ b/panda/src/android/POCKeyboardConnection.java
+@@ -0,0 +1,46 @@
++/**
++ * PANDA 3D SOFTWARE
++ * Copyright (c) Carnegie Mellon University.  All rights reserved.
++ *
++ * All use of this software is subject to the terms of the revised BSD
++ * license.  You should have received a copy of this license along
++ * with this source code in a file named "LICENSE."
++ *
++ * @file POCKeyboardConnection.java
++ *
++ * InputConnection for POCKeyboardEditor that tracks IME composition
++ * state, so only committed text (not candidate previews) is
++ * snapshotted to Python.
++ */
++
++package org.panda3d.android;
++
++import android.view.inputmethod.BaseInputConnection;
++
++public class POCKeyboardConnection extends BaseInputConnection {
++    private final POCKeyboardEditor editor;
++
++    public POCKeyboardConnection(POCKeyboardEditor editor, boolean fullEditor) {
++        super(editor, fullEditor);
++        this.editor = editor;
++    }
++
++    @Override
++    public boolean setComposingText(CharSequence text, int newCursorPosition) {
++        editor.setComposing(true);
++        return super.setComposingText(text, newCursorPosition);
++    }
++
++    @Override
++    public boolean finishComposingText() {
++        boolean result = super.finishComposingText();
++        editor.setComposing(false);
++        return result;
++    }
++
++    @Override
++    public boolean commitText(CharSequence text, int newCursorPosition) {
++        editor.setComposing(false);
++        return super.commitText(text, newCursorPosition);
++    }
++}
+diff --git a/panda/src/android/POCKeyboardEditor.java b/panda/src/android/POCKeyboardEditor.java
+new file mode 100644
+index 000000000..fefffc416
+--- /dev/null
++++ b/panda/src/android/POCKeyboardEditor.java
+@@ -0,0 +1,183 @@
++/**
++ * PANDA 3D SOFTWARE
++ * Copyright (c) Carnegie Mellon University.  All rights reserved.
++ *
++ * All use of this software is subject to the terms of the revised BSD
++ * license.  You should have received a copy of this license along
++ * with this source code in a file named "LICENSE."
++ *
++ * @file POCKeyboardEditor.java
++ *
++ * Proxy EditText that owns the Android soft keyboard (IME) for
++ * Panda DirectEntry fields.  A NativeActivity surface has no focused
++ * input view, so IMEs cannot be shown against it directly; this
++ * visible editor bar (top of the decor frame, like the iOS build's
++ * proxy field) holds IME focus instead.  Every committed text change
++ * is reported to Python as a full-text snapshot; the Python bridge
++ * (android_game_keyboard.py) diffs it against the DirectEntry and
++ * replays synthetic keystrokes, preserving PGEntry cursor, command
++ * and overflow semantics.  Composition (candidates/previews) is not
++ * reported until committed.
++ */
++
++package org.panda3d.android;
++
++import android.content.Context;
++import android.text.Editable;
++import android.text.InputType;
++import android.text.TextWatcher;
++import android.view.KeyEvent;
++import android.view.View;
++import android.view.inputmethod.EditorInfo;
++import android.view.inputmethod.InputConnection;
++import android.view.inputmethod.InputMethodManager;
++import android.widget.EditText;
++
++public class POCKeyboardEditor extends EditText implements TextWatcher,
++        OnEditorActionListener, View.OnKeyListener, View.OnFocusChangeListener {
++    // IME event kinds shared with the Python bridge.
++    static final int IME_EDIT = 0;
++    static final int IME_SUBMIT = 1;
++    static final int IME_DISMISS = 2;
++
++    long session = 0;
++    boolean obscured = false;
++    boolean syncing = false;
++    boolean composing = false;
++
++    public POCKeyboardEditor(Context context) {
++        super(context);
++        setSingleLine(true);
++        setHorizontallyScrolling(true);
++        setVisibility(View.GONE);
++        setTextColor(0xFFFFFFFF);
++        setHintTextColor(0xFFAAAAAA);
++        setBackgroundColor(0xCC101018);
++        setTextSize(20);
++        setPadding(24, 16, 24, 16);
++        setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI
++                | EditorInfo.IME_FLAG_NO_FULLSCREEN
++                | EditorInfo.IME_ACTION_DONE);
++        setInputType(InputType.TYPE_CLASS_TEXT
++                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
++        addTextChangedListener(this);
++        setOnEditorActionListener(this);
++        setOnKeyListener(this);
++        setOnFocusChangeListener(this);
++    }
++
++    private void applyInputType() {
++        int type = InputType.TYPE_CLASS_TEXT
++                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
++        if (obscured) {
++            type |= InputType.TYPE_TEXT_VARIATION_PASSWORD;
++        }
++        setInputType(type);
++    }
++
++    /** Called on the UI thread from POCSyncRunnable (originating in Python). */
++    public void applySync(long newSession, String text, boolean newObscured) {
++        if (newSession == 0) {
++            session = 0;
++            hideKeyboard();
++            return;
++        }
++        session = newSession;
++        if (obscured != newObscured) {
++            obscured = newObscured;
++            applyInputType();
++        }
++        syncing = true;
++        try {
++            if (!getText().toString().equals(text)) {
++                setText(text);
++            }
++            setSelection(getText().length());
++        } finally {
++            syncing = false;
++        }
++        setVisibility(View.VISIBLE);
++        requestFocus();
++        InputMethodManager imm = (InputMethodManager)
++                getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
++        if (imm != null) {
++            imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
++        }
++    }
++
++    public void hideKeyboard() {
++        InputMethodManager imm = (InputMethodManager)
++                getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
++        if (imm != null) {
++            imm.hideSoftInputFromWindow(getWindowToken(), 0);
++        }
++        setVisibility(View.GONE);
++        clearFocus();
++    }
++
++    void setComposing(boolean composing) {
++        this.composing = composing;
++        if (!composing && !syncing && session != 0) {
++            enqueue(IME_EDIT);
++        }
++    }
++
++    private void enqueue(int kind) {
++        PandaActivity.nativeOnImeEvent(session, kind,
++                POCAndroidBridge.utf8(getText().toString()));
++    }
++
++    @Override
++    public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
++        return new POCKeyboardConnection(this, true);
++    }
++
++    // TextWatcher: report each committed snapshot (not while composing).
++    @Override
++    public void beforeTextChanged(CharSequence s, int start, int count, int after) {
++    }
++
++    @Override
++    public void onTextChanged(CharSequence s, int start, int before, int count) {
++    }
++
++    @Override
++    public void afterTextChanged(Editable editable) {
++        if (syncing || composing || session == 0) {
++            return;
++        }
++        enqueue(IME_EDIT);
++    }
++
++    @Override
++    public boolean onEditorAction(View view, int actionId, KeyEvent event) {
++        if (actionId == EditorInfo.IME_ACTION_DONE && session != 0) {
++            enqueue(IME_SUBMIT);
++            return true;
++        }
++        return false;
++    }
++
++    @Override
++    public boolean onKey(View view, int keyCode, KeyEvent event) {
++        if (session == 0 || event.getAction() != KeyEvent.ACTION_DOWN) {
++            return false;
++        }
++        if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
++            enqueue(IME_SUBMIT);
++            return true;
++        }
++        if (keyCode == KeyEvent.KEYCODE_BACK) {
++            enqueue(IME_DISMISS);
++            return true;
++        }
++        return false;
++    }
++
++    @Override
++    public void onFocusChange(View view, boolean hasFocus) {
++        // Focus loss (e.g. Python hid us) needs no event: the bridge
++        // syncs session 0 next frame.  Dismissal via the IME back key
++        // arrives through onKey above.
++    }
++}
+diff --git a/panda/src/android/POCSyncRunnable.java b/panda/src/android/POCSyncRunnable.java
+new file mode 100644
+index 000000000..2a972d960
+--- /dev/null
++++ b/panda/src/android/POCSyncRunnable.java
+@@ -0,0 +1,40 @@
++/**
++ * PANDA 3D SOFTWARE
++ * Copyright (c) Carnegie Mellon University.  All rights reserved.
++ *
++ * All use of this software is subject to the terms of the revised BSD
++ * license.  You should have received a copy of this license along
++ * with this source code in a file named "LICENSE."
++ *
++ * @file POCSyncRunnable.java
++ *
++ * UI-thread runnable applying a Python->Java keyboard sync
++ * (see PandaActivity.pocSyncKeyboard).
++ */
++
++package org.panda3d.android;
++
++public class POCSyncRunnable implements Runnable {
++    private final long session;
++    private final byte[] textUtf8;
++    private final boolean obscured;
++
++    public POCSyncRunnable(long session, byte[] textUtf8, boolean obscured) {
++        this.session = session;
++        this.textUtf8 = textUtf8;
++        this.obscured = obscured;
++    }
++
++    @Override
++    public void run() {
++        PandaActivity activity = PandaActivity.sActivity;
++        if (activity == null) {
++            return;
++        }
++        activity.pocEnsureKeyboardEditor();
++        if (PandaActivity.sKeyboardEditor != null) {
++            PandaActivity.sKeyboardEditor.applySync(
++                    session, POCAndroidBridge.fromUtf8(textUtf8), obscured);
++        }
++    }
++}
+diff --git a/panda/src/android/PandaActivity.java b/panda/src/android/PandaActivity.java
+index 6c59886be..16c69f578 100644
+--- a/panda/src/android/PandaActivity.java
++++ b/panda/src/android/PandaActivity.java
+@@ -18,8 +18,16 @@ import android.content.Intent;
+ import android.content.pm.ActivityInfo;
+ import android.content.pm.PackageManager;
+ import android.content.res.AssetFileDescriptor;
++import android.media.AudioAttributes;
++import android.media.AudioFocusRequest;
++import android.media.AudioManager;
+ import android.net.Uri;
++import android.os.Build;
+ import android.os.ParcelFileDescriptor;
++import android.view.Gravity;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.FrameLayout;
+ import android.widget.Toast;
+ import android.graphics.Bitmap;
+ import android.graphics.BitmapFactory;
+@@ -204,4 +212,97 @@ public class PandaActivity extends NativeActivity {
+ 
+     private static native long nativeMmap(int fd, long off, long len);
+     private static native void nativeThreadEntry(long ptr, long data);
++
++    // ---- POC host bridge: IME proxy editor, window insets, audio focus ----
++    // Static entry shared by the POC* helper classes.  Events flow
++    // Java -> JNI -> C++ queue -> Python (ctypes drain); syncs flow
++    // Python -> JNI -> pocSyncKeyboard -> UI-thread runnable.
++
++    static PandaActivity sActivity;
++    static POCKeyboardEditor sKeyboardEditor;
++    private AudioFocusRequest pocAudioFocusRequest;
++
++    static native void nativeOnInsets(float top, float left, float bottom, float right);
++    static native void nativeOnAudioFocus(int focusChange);
++    static native void nativeOnImeEvent(long session, int kind, byte[] textUtf8);
++
++    /**
++     * Called from native code (Python thread) to show/update/hide the
++     * proxy IME editor.  session 0 hides the keyboard; a new session
++     * shows it for that DirectEntry; the same session updates text.
++     */
++    public static void pocSyncKeyboard(long session, byte[] textUtf8, boolean obscured) {
++        PandaActivity activity = sActivity;
++        if (activity == null) {
++            return;
++        }
++        activity.runOnUiThread(new POCSyncRunnable(session, textUtf8, obscured));
++    }
++
++    /** Creates the proxy editor and adds it to the decor frame.  UI thread only. */
++    public void pocEnsureKeyboardEditor() {
++        if (sKeyboardEditor != null) {
++            return;
++        }
++        POCKeyboardEditor editor = new POCKeyboardEditor(this);
++        View decor = getWindow().getDecorView();
++        int width = getResources().getDisplayMetrics().widthPixels;
++        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
++                Math.max(320, width * 3 / 5),
++                ViewGroup.LayoutParams.WRAP_CONTENT,
++                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
++        params.topMargin = 24;
++        decor.addView(editor, params);
++        sKeyboardEditor = editor;
++    }
++
++    @Override
++    public void onAttachedToWindow() {
++        super.onAttachedToWindow();
++        sActivity = this;
++        if (Build.VERSION.SDK_INT >= 30) {
++            pocInstallInsets();
++        }
++    }
++
++    // API 30+ only; kept behind the SDK_INT guard in onAttachedToWindow
++    // so older runtimes never verify the WindowInsets references.
++    private void pocInstallInsets() {
++        View decor = getWindow().getDecorView();
++        getWindow().setDecorFitsSystemWindows(false);
++        decor.setOnApplyWindowInsetsListener(new POCInsetsListener());
++        decor.requestApplyInsets();
++    }
++
++    @Override
++    public void onResume() {
++        super.onResume();
++        // Game audio: take focus so calls/notifications duck or pause
++        // us via POCAudioFocusListener instead of mixing over them.
++        AudioManager manager = (AudioManager)
++                getSystemService(AUDIO_SERVICE);
++        if (manager != null && pocAudioFocusRequest == null) {
++            pocAudioFocusRequest = new AudioFocusRequest.Builder(
++                    AudioManager.AUDIOFOCUS_GAIN)
++                    .setAudioAttributes(new AudioAttributes.Builder()
++                            .setUsage(AudioAttributes.USAGE_GAME)
++                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
++                            .build())
++                    .setOnAudioFocusChangeListener(new POCAudioFocusListener())
++                    .build();
++        }
++        if (manager != null && pocAudioFocusRequest != null) {
++            manager.requestAudioFocus(pocAudioFocusRequest);
++        }
++    }
++
++    @Override
++    public void onDestroy() {
++        AudioManager manager = (AudioManager)
++                getSystemService(AUDIO_SERVICE);
++        if (manager != null && pocAudioFocusRequest != null) {
++            manager.abandonAudioFocusRequest(pocAudioFocusRequest);
++        }
++        super.onDestroy();
++    }
+ }
 diff --git a/panda/src/android/android_main.cxx b/panda/src/android/android_main.cxx
 index 177b9ec43..aae96460e 100644
 --- a/panda/src/android/android_main.cxx
@@ -36,8 +592,242 @@ index 177b9ec43..aae96460e 100644
 +  // ART ("attempting to detach while still running code") when the app
 +  // exits.  The thread terminates immediately after returning to Java.
  }
+diff --git a/panda/src/android/jni_PandaActivity.cxx b/panda/src/android/jni_PandaActivity.cxx
+index 4d51e9809..f6a9f2f9b 100644
+--- a/panda/src/android/jni_PandaActivity.cxx
++++ b/panda/src/android/jni_PandaActivity.cxx
+@@ -15,6 +15,13 @@
+ #include <sys/mman.h>
+ #include <unistd.h>
+ 
++#include "throw_event.h"
++
++#include <cstring>
++#include <mutex>
++#include <queue>
++#include <string>
++
+ #if __GNUC__ >= 4
+ #define EXPORT_JNI extern "C" __attribute__((visibility("default")))
+ #else
+@@ -39,10 +46,215 @@ Java_org_panda3d_android_PandaActivity_nativeMmap(JNIEnv* env, jclass, jint fd,
+   }
+ }
+ 
++namespace {
++void cache_activity_class(JNIEnv *env, jclass cls);
++}  // namespace
++
+ /**
+  * Calls the given function pointer, passing the given data pointer.
+  */
+ EXPORT_JNI void
+ Java_org_panda3d_android_PandaActivity_nativeThreadEntry(JNIEnv* env, jobject self, jlong func, jlong data) {
++  // Static native: the second argument is the PandaActivity jclass.
++  // Cache it (and the sync method id) before any Python code runs.
++  cache_activity_class(env, (jclass)self);
+   ((void (*)(void *))(void *)func)((void *)data);
+ }
++
++// ---------------------------------------------------------------------------
++// POC host bridge (Pirates Online Classic Android build):
++// IME event queue, keyboard sync, safe-area fractions, audio focus.
++// Java calls in on the UI thread; Python calls out via ctypes from
++// the Panda thread.  All shared state is mutex-guarded.
++// ---------------------------------------------------------------------------
++
++namespace {
++
++JavaVM *g_vm = nullptr;
++jclass g_activity_class = nullptr;   // global ref to PandaActivity
++jmethodID g_sync_keyboard = nullptr; // pocSyncKeyboard(J[BZ)V
++
++std::mutex g_mutex;
++float g_insets[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // top, left, bottom, right
++bool g_insets_valid = false;
++
++struct ImeEvent {
++  unsigned long long session;
++  int kind;             // 0=edit, 1=submit, 2=dismiss
++  std::string text;     // UTF-8 bytes
++};
++std::queue<ImeEvent> g_ime_queue;
++
++void cache_activity_class(JNIEnv *env, jclass cls) {
++  if (g_activity_class != nullptr) {
++    return;
++  }
++  g_activity_class = (jclass)env->NewGlobalRef(cls);
++  g_sync_keyboard = env->GetStaticMethodID(
++      g_activity_class, "pocSyncKeyboard", "(J[BZ)V");
++}
++
++void append_json_escaped(std::string &out, const std::string &text) {
++  static const char hex[] = "0123456789abcdef";
++  for (unsigned char c : text) {
++    if (c == '"') {
++      out += "\\\"";
++    } else if (c == '\\') {
++      out += "\\\\";
++    } else if (c < 0x20) {
++      out += "\\u00";
++      out += hex[(c >> 4) & 0xf];
++      out += hex[c & 0xf];
++    } else {
++      out += (char)c;  // UTF-8 sequences pass through unchanged
++    }
++  }
++}
++
++const char *ime_kind_name(int kind) {
++  switch (kind) {
++    case 1: return "submit";
++    case 2: return "dismiss";
++    default: return "edit";
++  }
++}
++
++}  // namespace
++
++EXPORT_JNI jint JNI_OnLoad(JavaVM *vm, void *) {
++  g_vm = vm;
++  return JNI_VERSION_1_6;
++}
++
++EXPORT_JNI void
++Java_org_panda3d_android_PandaActivity_nativeOnInsets(JNIEnv *env, jclass cls,
++    jfloat top, jfloat left, jfloat bottom, jfloat right) {
++  cache_activity_class(env, cls);
++  {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    g_insets[0] = top;
++    g_insets[1] = left;
++    g_insets[2] = bottom;
++    g_insets[3] = right;
++    g_insets_valid = true;
++  }
++  throw_event("poc-insets-changed");
++}
++
++EXPORT_JNI void
++Java_org_panda3d_android_PandaActivity_nativeOnAudioFocus(JNIEnv *env, jclass cls, jint change) {
++  cache_activity_class(env, cls);
++  // AUDIOFOCUS_GAIN=1, LOSS=-1, LOSS_TRANSIENT=-2,
++  // LOSS_TRANSIENT_CAN_DUCK=-3.
++  if (change == 1) {
++    throw_event("poc-audio-focus-gain");
++  } else if (change == -3) {
++    throw_event("poc-audio-focus-duck");
++  } else {
++    throw_event("poc-audio-focus-loss");
++  }
++}
++
++EXPORT_JNI void
++Java_org_panda3d_android_PandaActivity_nativeOnImeEvent(JNIEnv *env, jclass cls,
++    jlong session, jint kind, jbyteArray text) {
++  cache_activity_class(env, cls);
++  ImeEvent event;
++  event.session = (unsigned long long)session;
++  event.kind = kind;
++  jsize len = env->GetArrayLength(text);
++  if (len > 0) {
++    jbyte *bytes = env->GetByteArrayElements(text, nullptr);
++    if (bytes != nullptr) {
++      event.text.assign((const char *)bytes, (size_t)len);
++      env->ReleaseByteArrayElements(text, bytes, JNI_ABORT);
++    }
++  }
++  std::lock_guard<std::mutex> lock(g_mutex);
++  g_ime_queue.push(std::move(event));
++}
++
++/**
++ * Drains queued IME events as a JSON array string.  The returned
++ * pointer refers to a thread-local buffer valid until the next call
++ * on the same thread; the Python bridge parses it immediately.
++ */
++extern "C" __attribute__((visibility("default")))
++const char *POCAndroidKeyboardDrain() {
++  static thread_local std::string buffer;
++  std::queue<ImeEvent> pending;
++  {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    pending.swap(g_ime_queue);
++  }
++  buffer = "[";
++  bool first = true;
++  while (!pending.empty()) {
++    const ImeEvent &event = pending.front();
++    if (!first) {
++      buffer += ",";
++    }
++    first = false;
++    buffer += "{\"session\":";
++    buffer += std::to_string(event.session);
++    buffer += ",\"kind\":\"";
++    buffer += ime_kind_name(event.kind);
++    buffer += "\",\"text\":\"";
++    append_json_escaped(buffer, event.text);
++    buffer += "\"}";
++    pending.pop();
++  }
++  buffer += "]";
++  return buffer.c_str();
++}
++
++/**
++ * Shows/updates/hides the proxy IME editor.  Called from Python via
++ * ctypes; forwards to PandaActivity.pocSyncKeyboard on the UI thread.
++ */
++extern "C" __attribute__((visibility("default")))
++void POCAndroidKeyboardSync(unsigned long long session, const char *text, int obscured) {
++  if (g_vm == nullptr || g_activity_class == nullptr || g_sync_keyboard == nullptr) {
++    return;
++  }
++  JNIEnv *env = nullptr;
++  bool attached = false;
++  jint status = g_vm->GetEnv((void **)&env, JNI_VERSION_1_6);
++  if (status == JNI_EDETACHED) {
++    if (g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
++      return;
++    }
++    attached = true;
++  } else if (status != JNI_OK || env == nullptr) {
++    return;
++  }
++  size_t len = text != nullptr ? std::strlen(text) : 0;
++  jbyteArray array = env->NewByteArray((jsize)len);
++  if (array != nullptr) {
++    if (len > 0) {
++      env->SetByteArrayRegion(array, 0, (jsize)len, (const jbyte *)text);
++    }
++    env->CallStaticVoidMethod(g_activity_class, g_sync_keyboard,
++                              (jlong)session, array, (jboolean)(obscured != 0));
++    env->DeleteLocalRef(array);
++  }
++  if (attached) {
++    g_vm->DetachCurrentThread();
++  }
++}
++
++/**
++ * Copies the latest safe-area fractions (top, left, bottom, right)
++ * into out4.  Returns 1 when valid values are available, else 0.
++ */
++extern "C" __attribute__((visibility("default")))
++int POCAndroidSafeAreaFractions(float *out4) {
++  std::lock_guard<std::mutex> lock(g_mutex);
++  if (!g_insets_valid) {
++    return 0;
++  }
++  for (int i = 0; i < 4; ++i) {
++    out4[i] = g_insets[i];
++  }
++  return 1;
++}
 diff --git a/panda/src/androiddisplay/androidGraphicsWindow.cxx b/panda/src/androiddisplay/androidGraphicsWindow.cxx
-index 3d66886af..9f406beab 100644
+index 3d66886af..5e2af79e3 100644
 --- a/panda/src/androiddisplay/androidGraphicsWindow.cxx
 +++ b/panda/src/androiddisplay/androidGraphicsWindow.cxx
 @@ -26,6 +26,9 @@
@@ -50,7 +840,22 @@ index 3d66886af..9f406beab 100644
  #include "android_native_app_glue.h"
  #include <android/window.h>
  #include <android/log.h>
-@@ -47,6 +50,7 @@ AndroidGraphicsWindow(GraphicsEngine *engine, GraphicsPipe *pipe,
+@@ -34,6 +37,14 @@ extern IMPORT_CLASS struct android_app* panda_android_app;
+ 
+ TypeHandle AndroidGraphicsWindow::_type_handle;
+ 
++// Set by the Python IME bridge while a DirectEntry owns the native
++// soft keyboard (proxy editor focused).  While true, raw key events
++// are dropped here: the IME already delivered that input to the
++// editor, and the bridge replays it into PGEntry as synthetic
++// keystrokes -- accepting both would double every character from a
++// hardware/Bluetooth keyboard.
++static ConfigVariableBool poc_android_ime_active("poc-android-ime-active", false);
++
+ /**
+  *
+  */
+@@ -47,6 +58,7 @@ AndroidGraphicsWindow(GraphicsEngine *engine, GraphicsPipe *pipe,
                        GraphicsOutput *host) :
    GraphicsWindow(engine, pipe, std::move(name), fb_prop, win_prop, flags, gsg, host),
    _primary_pointer_down(false),
@@ -58,7 +863,7 @@ index 3d66886af..9f406beab 100644
    _mouse_button_state(0)
  {
    AndroidGraphicsPipe *android_pipe;
-@@ -56,6 +60,10 @@ AndroidGraphicsWindow(GraphicsEngine *engine, GraphicsPipe *pipe,
+@@ -56,6 +68,10 @@ AndroidGraphicsWindow(GraphicsEngine *engine, GraphicsPipe *pipe,
    _egl_surface = 0;
  
    _app = panda_android_app;
@@ -69,7 +874,7 @@ index 3d66886af..9f406beab 100644
  
    PT(GraphicsWindowInputDevice) device = GraphicsWindowInputDevice::pointer_and_keyboard(this, "keyboard_mouse");
    add_input_device(device);
-@@ -245,6 +253,7 @@ set_properties_now(WindowProperties &properties) {
+@@ -245,6 +261,7 @@ set_properties_now(WindowProperties &properties) {
   */
  void AndroidGraphicsWindow::
  close_window() {
@@ -77,16 +882,53 @@ index 3d66886af..9f406beab 100644
    destroy_surface();
  
    if (_gsg != nullptr) {
-@@ -434,6 +443,7 @@ ns_handle_command(int32_t command) {
-       system_changed_properties(properties);
+@@ -429,19 +446,24 @@ ns_handle_command(int32_t command) {
+       }
+       break;
+     case APP_CMD_CONFIG_CHANGED:
+-      properties.set_size(ANativeWindow_getWidth(_app->window),
+-                          ANativeWindow_getHeight(_app->window));
+-      system_changed_properties(properties);
++      if (_app->window != nullptr) {
++        properties.set_size(ANativeWindow_getWidth(_app->window),
++                            ANativeWindow_getHeight(_app->window));
++        system_changed_properties(properties);
++      }
        break;
      case APP_CMD_TERM_WINDOW:
 +      cancel_touches();
        destroy_surface();
        properties.set_minimized(true);
        system_changed_properties(properties);
-@@ -452,14 +462,18 @@ ns_handle_command(int32_t command) {
+       break;
+     case APP_CMD_WINDOW_RESIZED:
+-      properties.set_size(ANativeWindow_getWidth(_app->window),
+-                          ANativeWindow_getHeight(_app->window));
+-      system_changed_properties(properties);
++      if (_app->window != nullptr) {
++        properties.set_size(ANativeWindow_getWidth(_app->window),
++                            ANativeWindow_getHeight(_app->window));
++        system_changed_properties(properties);
++      }
+       break;
+     case APP_CMD_WINDOW_REDRAW_NEEDED:
+       break;
+@@ -450,16 +472,32 @@ ns_handle_command(int32_t command) {
+       properties.set_size(_app->contentRect.right - _app->contentRect.left,
+                           _app->contentRect.bottom - _app->contentRect.top);
        system_changed_properties(properties);*/
++      // The usable content rect changed (eg. IME or system bars);
++      // let Python re-read its WindowInsets fractions and relayout.
++      throw_event("poc-insets-changed");
++      break;
++    case APP_CMD_PAUSE:
++      // Some OEMs pause without a preceding focus loss; emit the same
++      // pause event (Python deduplicates) and drop held touches.
++      throw_event("poc-app-pause");
++      cancel_touches();
++      break;
++    case APP_CMD_RESUME:
++      throw_event("poc-app-resume");
        break;
      case APP_CMD_GAINED_FOCUS:
 +      throw_event("poc-app-resume");
@@ -104,7 +946,19 @@ index 3d66886af..9f406beab 100644
        close_window();
        properties.set_open(false);
        system_changed_properties(properties);
-@@ -532,115 +546,341 @@ handle_key_event(const AInputEvent *event) {
+@@ -489,6 +527,11 @@ handle_input_event(struct android_app* app, AInputEvent *event) {
+  */
+ int32_t AndroidGraphicsWindow::
+ handle_key_event(const AInputEvent *event) {
++  if (poc_android_ime_active) {
++    // Native IME proxy owns the keyboard; see the config variable
++    // declaration at the top of this file.
++    return 1;
++  }
+   /*
+   int32_t meta = AKeyEvent_getMetaState(event);
+   if (meta | AMETA_ALT_ON) {
+@@ -532,115 +575,355 @@ handle_key_event(const AInputEvent *event) {
    return 1;
  }
  
@@ -148,7 +1002,10 @@ index 3d66886af..9f406beab 100644
 + * finger's final position: moving the pointer out first would clear the
 + * MouseWatcher's current region before it processes the release, and
 + * PGButton would (correctly, from its point of view) see an outside
-+ * release and never click.
++ * release and never click.  The caller is responsible for first moving
++ * the pointer to the lift event's final coordinates (see the UP path in
++ * handle_motion_event), since DOWN/MOVE are the only other times the
++ * emulated pointer is positioned.
 + */
 +void AndroidGraphicsWindow::
 +release_primary_mouse(bool outside_release) {
@@ -426,16 +1283,16 @@ index 3d66886af..9f406beab 100644
 -    float h = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HSCROLL, pointer_index);
 +      float x = AMotionEvent_getX(event, 0) - _app->contentRect.left;
 +      float y = AMotionEvent_getY(event, 0) - _app->contentRect.top;
++
++      _input->set_pointer_in_window(x, y);
++  return 1;
++  }
  
 -    if (v > 0.5) {
 -      while (v > 0) {
 -        _input->button_down(MouseButton::wheel_up());
 -        _input->button_up(MouseButton::wheel_up());
 -        v -= 1;
-+      _input->set_pointer_in_window(x, y);
-+  return 1;
-+  }
-+
 +  switch (action) {
 +    case AMOTION_EVENT_ACTION_DOWN:
 +    case AMOTION_EVENT_ACTION_POINTER_DOWN: {
@@ -488,7 +1345,7 @@ index 3d66886af..9f406beab 100644
 +      if (pointer_index < 0 || pointer_index >= pointer_count) {
 +        cancel_touches();
 +        return 1;
-       }
++      }
 +      int32_t id = AMotionEvent_getPointerId(event, pointer_index);
 +      bool was_primary = (id == _primary_pointer_id);
 +      update_touch_event("end", event, pointer_index);
@@ -500,8 +1357,19 @@ index 3d66886af..9f406beab 100644
 +        // Returning here suppresses the stock index-0 tail that would
 +        // otherwise teleport the pointer to the remaining finger and
 +        // keep mouse1 down.
++        //
++        // The emulated pointer is only repositioned on DOWN/MOVE, so a
++        // finger that lifts at a new spot without an intervening MOVE
++        // would otherwise release mouse1 (and click) at the stale
++        // position.  Correct it to this event's final coordinates
++        // immediately before the release, with nothing queued between.
++        double x = (double)AMotionEvent_getX(event, pointer_index)
++          - _app->contentRect.left;
++        double y = (double)AMotionEvent_getY(event, pointer_index)
++          - _app->contentRect.top;
++        _input->set_pointer_in_window(x, y);
 +        release_primary_mouse(false);
-+      }
+       }
 +      return 1;
      }
 +    default:
@@ -585,9 +1453,18 @@ index cad4d2a3b..abc496557 100644
      hints.ai_socktype = SOCK_STREAM;
  
 diff --git a/panda/src/glstuff/glGraphicsStateGuardian_src.cxx b/panda/src/glstuff/glGraphicsStateGuardian_src.cxx
-index 0c59c4f89..265ee314f 100644
+index 0c59c4f89..1d7ed7dde 100644
 --- a/panda/src/glstuff/glGraphicsStateGuardian_src.cxx
 +++ b/panda/src/glstuff/glGraphicsStateGuardian_src.cxx
+@@ -346,7 +346,7 @@ uchar_l_to_rgba(unsigned char *dest, const unsigned char *source,
+     dest[0] = source[0];
+     dest[1] = source[0];
+     dest[2] = source[0];
+-    dest[3] = 1;
++    dest[3] = 255;
+     dest += 4;
+     source += 1;
+   }
 @@ -11044,7 +11044,14 @@ get_external_image_format(Texture *tex) const {
    case Texture::F_rgbm:
    case Texture::F_rgba8:
@@ -637,16 +1514,23 @@ index 0c59c4f89..265ee314f 100644
  #else
      return _supports_luminance_texture ? GL_LUMINANCE_ALPHA : GL_RGBA;
  #endif
-@@ -11583,7 +11592,7 @@ get_internal_image_format(Texture *tex, bool force_sized) const {
+@@ -11583,7 +11592,14 @@ get_internal_image_format(Texture *tex, bool force_sized) const {
  #ifdef OPENGLES
      {
        // In OpenGL ES, the internal format must match the external format.
 -      return _supports_bgr ? GL_BGRA : GL_RGBA;
-+      return GL_RGBA;
++      // Return a sized format when one is forced (immutable texStorage
++      // rejects unsized GL_RGBA with GL_INVALID_ENUM on ES2, leaving the
++      // texture incomplete and sampling opaque black).
++      if (force_sized) {
++        return GL_RGBA8;
++      } else {
++        return GL_RGBA;
++      }
      }
  #else
      if (component_type == Texture::T_unsigned_short) {
-@@ -11602,9 +11611,9 @@ get_internal_image_format(Texture *tex, bool force_sized) const {
+@@ -11602,9 +11618,9 @@ get_internal_image_format(Texture *tex, bool force_sized) const {
  
  #ifdef OPENGLES
    case Texture::F_rgba8:
@@ -658,7 +1542,7 @@ index 0c59c4f89..265ee314f 100644
  #else
    case Texture::F_rgba8:
      if (Texture::is_unsigned(component_type)) {
-@@ -11799,7 +11808,7 @@ get_internal_image_format(Texture *tex, bool force_sized) const {
+@@ -11799,7 +11815,7 @@ get_internal_image_format(Texture *tex, bool force_sized) const {
  
    case Texture::F_luminance:
  #ifdef OPENGLES
@@ -667,7 +1551,7 @@ index 0c59c4f89..265ee314f 100644
  #else
      if (_supports_luminance_texture) {
        switch (component_type) {
-@@ -11830,7 +11839,7 @@ get_internal_image_format(Texture *tex, bool force_sized) const {
+@@ -11830,7 +11846,7 @@ get_internal_image_format(Texture *tex, bool force_sized) const {
    case Texture::F_luminance_alpha:
    case Texture::F_luminance_alphamask:
  #ifdef OPENGLES
@@ -676,6 +1560,21 @@ index 0c59c4f89..265ee314f 100644
  #else
      if (_supports_luminance_texture) {
        switch (component_type) {
+@@ -11870,6 +11886,14 @@ get_internal_image_format(Texture *tex, bool force_sized) const {
+   case Texture::F_srgb_alpha:
+     return _supports_texture_srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8;
+ #endif
++#ifdef OPENGLES
++  case Texture::F_sluminance:
++  case Texture::F_sluminance_alpha:
++    // External format is GL_RGBA on ES (see get_external_image_format);
++    // the internal format must be sized RGBA to match, not fall through
++    // to the RGB default below (GL_INVALID_OPERATION on ES2).
++    return GL_RGBA8;
++#endif
+ #ifndef OPENGLES
+   case Texture::F_sluminance:
+     return _core_profile ? GL_SRGB8 : GL_SLUMINANCE8;
 diff --git a/pandatool/src/deploy-stub/android_main.cxx b/pandatool/src/deploy-stub/android_main.cxx
 index d0b0e7d3b..3adb6bb9b 100644
 --- a/pandatool/src/deploy-stub/android_main.cxx

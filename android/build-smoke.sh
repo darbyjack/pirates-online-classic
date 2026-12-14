@@ -24,8 +24,9 @@ fi
 
 POC_ANDROID_CACHE="${POC_ANDROID_CACHE:-${HOME:?}/.cache/poc-android-classic}"
 ANDROID_OUT="${ANDROID_OUT:-$ROOT/dist/android}"
-mkdir -p "$POC_ANDROID_CACHE/wheels" "$ANDROID_OUT"
-WHEEL="$POC_ANDROID_CACHE/wheels/panda3d-1.11.0-cp313-cp313-android_arm64.whl"
+# Stock wheels live in wheels/stock (patched builds in wheels/patched).
+mkdir -p "$POC_ANDROID_CACHE/wheels/stock" "$ANDROID_OUT"
+WHEEL="$POC_ANDROID_CACHE/wheels/stock/panda3d-1.11.0-cp313-cp313-android_arm64.whl"
 WHEEL_SHA=7c72074c16224c1a9f3de8bdca10388ef5d573ae9b8bf368588d4bea1319fc03
 if [[ ! -f "$WHEEL" ]] || [[ "$(sha256sum "$WHEEL" | cut -d' ' -f1)" != "$WHEEL_SHA" ]]; then
     curl --fail --location --retry 3 \
@@ -34,7 +35,7 @@ fi
 echo "$WHEEL_SHA  $WHEEL" | sha256sum --check --status
 
 REQUIREMENTS="$POC_ANDROID_CACHE/requirements-smoke.txt"
-printf '%s\n' "--no-index" "--find-links=$POC_ANDROID_CACHE/wheels" 'panda3d==1.11.0' > "$REQUIREMENTS"
+printf '%s\n' "--no-index" "--find-links=$POC_ANDROID_CACHE/wheels/stock" 'panda3d==1.11.0' > "$REQUIREMENTS"
 export POC_ANDROID_REQUIREMENTS_PATH="$REQUIREMENTS"
 
 cd "$ANDROID_DIR"

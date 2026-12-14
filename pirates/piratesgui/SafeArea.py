@@ -97,6 +97,9 @@ class SafeArea(DirectObject):
         # the window event also catches insets that change on their own.
         self.accept('aspectRatioChanged', self.apply)
         self.accept('window-event', self.__handleWindowEvent)
+        # Android publishes fresh WindowInsets fractions (system bars,
+        # cutout, IME) through the host bridge; never fired elsewhere.
+        self.accept('poc-insets-changed', self.apply)
         self.apply()
 
     def __handleWindowEvent(self, win):

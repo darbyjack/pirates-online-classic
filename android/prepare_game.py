@@ -14,6 +14,7 @@ Usage: prepare_game.py WORK_DIR RESOURCES_DIR SERVER_HOST [USERNAME]
 """
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -43,6 +44,11 @@ def transform_general(text):
     # The Android surface supplies the real size; keep a sane hint anyway.
     if not re.search(r"(?m)^win-size[ \t]", text):
         text += "\nwin-size 1280 720\n"
+    # Development resource sets may lack some decor/worldmap models;
+    # MapDecor only tolerates missing models when this Android-dev
+    # flag is set (desktop/iOS keep failing loudly on missing assets).
+    if not re.search(r"(?m)^poc-allow-missing-decor-models[ \t]", text):
+        text += "\npoc-allow-missing-decor-models #t\n"
     return text
 
 
@@ -164,14 +170,29 @@ def stage(work, resources, server, username):
                     ignore=shutil.ignore_patterns("*.pyc", "__pycache__", ".DS_Store"))
 
     # Extraction manifest: the Android asset VFS cannot list directories,
-    # so the boot code extracts by explicit path list.
+    # so the boot code extracts by explicit path list.  Each entry
+    # carries the staged file size; the content_id (SHA-256 over
+    # sorted 'section/path:size' lines) versions the whole bundle, so
+    # APK upgrades are detected by content at boot instead of by a
+    # hardcoded marker name (see android_game_boot.ensure_extracted).
     def relfiles(root):
-        return sorted(str(p.relative_to(root))
-                      for p in root.rglob("*") if p.is_file())
-    (stage_dir / "extract-manifest.json").write_text(json.dumps({
+        return [{"path": str(p.relative_to(root)), "size": p.stat().st_size}
+                for p in sorted(root.rglob("*")) if p.is_file()]
+
+    sections = {
         "resources": relfiles(stage_dir / "resources"),
         "config": relfiles(stage_dir / "config"),
         "dclass": relfiles(stage_dir / "astron/dclass"),
+    }
+    digest = hashlib.sha256()
+    for section in sorted(sections):
+        for entry in sections[section]:
+            digest.update(("%s/%s:%s\n" % (section, entry["path"],
+                                           entry["size"])).encode())
+    (stage_dir / "extract-manifest.json").write_text(json.dumps({
+        "version": 1,
+        "content_id": digest.hexdigest(),
+        "sections": sections,
     }) + "\n")
 
     (stage_dir / "dc_modules.json").write_text(
@@ -179,6 +200,8 @@ def stage(work, resources, server, username):
 
     # Entry point, manifest and packaging config for this build.
     shutil.copy2(HERE / "android_game_boot.py", stage_dir / "android_game_boot.py")
+    shutil.copy2(HERE / "android_game_keyboard.py",
+                 stage_dir / "android_game_keyboard.py")
     shutil.copy2(HERE.parent / "ios/game/AppIcon.png", stage_dir / "AppIcon.png")
     manifest = (HERE / "AndroidManifest.xml").read_text()
     manifest = manifest.replace("poc-android-smoke", "pirates_online_classic")

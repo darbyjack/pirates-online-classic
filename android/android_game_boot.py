@@ -15,6 +15,7 @@ directory as ``POC_ANDROID_FILES_DIR`` before Python starts.  This boot:
 No game logic lives here; movement/camera/UI stay in the shared Python code.
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -27,7 +28,13 @@ import traceback
 # function-level imports, so certifi + cacert.pem ship in the APK.
 
 ASSET_ROOT = '/android_asset'
-EXTRACT_MARKER = '.poc-assets-extracted-v5'
+# State of the last fully verified extraction, written (atomically)
+# only after every bundled file matches the packaged manifest.  The
+# manifest carries a content_id derived from its own entries (see
+# prepare_game.py), so an APK upgrade is detected by content, never
+# by a hardcoded marker name that someone must remember to bump.
+EXTRACT_STATE = '.poc-assets-state.json'
+TMP_SUFFIX = '.poc-tmp'
 CLIENT_JSON = 'config/android_client.json'
 
 
@@ -57,29 +64,152 @@ def files_dir():
     raise RuntimeError('No writable Android files directory found')
 
 
-def extract_files(vfs, asset_prefix, relpaths, dst):
-    """Copy manifest-listed asset files to a real directory.
+def manifest_entries(manifest, section):
+    """Normalize one manifest section to [(relpath, size-or-None)].
 
-    The Android asset VFS mount cannot list directories, so packaging
-    ships an explicit file manifest (see prepare_game.py) and extraction
-    reads each asset by path.
+    Current manifests carry {'path', 'size'} dicts; plain string
+    entries (unknown size) are rewritten unconditionally.
+    """
+    entries = []
+    for item in manifest.get('sections', {}).get(section, []):
+        if isinstance(item, dict):
+            entries.append((item['path'], item.get('size')))
+        else:
+            entries.append((item, None))
+    return entries
+
+
+def manifest_content_id(manifest):
+    """Recompute the manifest content id from its entries.
+
+    Matches prepare_game.py: SHA-256 over sorted
+    'section/path:size' lines.  Detects both APK upgrades (new
+    content -> new id) and a corrupted packaged manifest.
+    """
+    digest = hashlib.sha256()
+    for section in sorted(manifest.get('sections', {})):
+        for relpath, size in sorted(manifest_entries(manifest, section)):
+            digest.update(('%s/%s:%s\n' % (section, relpath, size)).encode())
+    return digest.hexdigest()
+
+
+def _atomic_write(target, data):
+    """Write via a sibling temp file + os.replace (crash-safe)."""
+    parent = os.path.dirname(target)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = target + TMP_SUFFIX
+    try:
+        with open(tmp, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def extract_tree(vfs, asset_prefix, entries, dst, prune=False):
+    """Bring dst in line with the manifest entries for one tree.
+
+    Files whose on-disk size already matches are kept; missing or
+    changed files are (re)written atomically, so a crash mid-write
+    can never leave a truncated file at the real path -- the next
+    boot simply rewrites it.  With prune=True, files under dst that
+    are not in this bundle are removed (bundled-resource trees
+    only; the config tree is never pruned so player files survive
+    upgrades).  Leftover temp files from a crashed run are always
+    cleaned.  Returns (written, kept, pruned) counts.
     """
     from panda3d.core import Filename
 
-    count = 0
-    for relpath in relpaths:
+    written = kept = pruned = 0
+    wanted = set()
+    for relpath, size in entries:
+        wanted.add(relpath)
+        target = os.path.join(dst, relpath)
+        if size is not None and os.path.isfile(target) \
+                and os.path.getsize(target) == size:
+            kept += 1
+            continue
         src = asset_prefix.rstrip('/') + '/' + relpath
         data = vfs.readFile(Filename(src), True)
         if data is None:
             raise RuntimeError('Unreadable asset: %s' % src)
-        target = os.path.join(dst, relpath)
-        parent = os.path.dirname(target)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        with open(target, 'wb') as stream:
-            stream.write(data)
-        count += 1
-    return count
+        _atomic_write(target, data)
+        written += 1
+    if os.path.isdir(dst):
+        for dirpath, _dirnames, filenames in os.walk(dst):
+            for name in filenames:
+                path = os.path.join(dirpath, name)
+                if name.endswith(TMP_SUFFIX):
+                    os.unlink(path)
+                elif prune:
+                    rel = os.path.relpath(path, dst)
+                    if rel not in wanted:
+                        os.unlink(path)
+                        pruned += 1
+    return written, kept, pruned
+
+
+def ensure_extracted(vfs, manifest, resources_dir, game_dir, state_path):
+    """Refresh all bundled trees to match the packaged manifest.
+
+    Idempotent and upgrade-aware: unchanged files are kept, changed
+    bundled files (resources, config defaults, dclass, CA bundle)
+    are refreshed, and the player's personal.prc is never touched.
+    The state file is (re)written atomically only after every tree
+    verifies, and records the manifest content id it verified.
+    """
+    content_id = manifest_content_id(manifest)
+    if manifest.get('content_id') not in (None, content_id):
+        log('WARNING packaged manifest content_id mismatch '
+            '(packaged %s, computed %s); trusting computed id'
+            % (manifest.get('content_id')[:12], content_id[:12]))
+    t0 = time.time()
+    totals = []
+    for section, prefix, dst, prune in (
+            ('resources', ASSET_ROOT + '/resources', resources_dir, True),
+            ('config', ASSET_ROOT + '/config',
+             os.path.join(game_dir, 'config'), False),
+            ('dclass', ASSET_ROOT + '/astron/dclass',
+             os.path.join(game_dir, 'astron', 'dclass'), True)):
+        written, kept, pruned = extract_tree(
+            vfs, prefix, manifest_entries(manifest, section), dst,
+            prune=prune)
+        totals.append('%s=%d new/changed, %d kept, %d pruned'
+                      % (section, written, kept, pruned))
+    state = {'version': 1, 'content_id': content_id,
+             'verified_at': int(time.time())}
+    _atomic_write(state_path,
+                  json.dumps(state, sort_keys=True).encode('utf-8'))
+    log('bundled assets verified (%s) in %.1fs [content %s]'
+        % (', '.join(totals), time.time() - t0, content_id[:12]))
+    return content_id
+
+
+def install_cacert(vfs, dst):
+    """Install the bundled CA file at dst, refreshing it when changed.
+
+    Returns True when the file was (re)written.  Comparison is by
+    content hash, so a stale CA bundle from an older APK is replaced
+    on upgrade while an unchanged one is left alone.
+    """
+    from panda3d.core import Filename
+
+    data = vfs.readFile(Filename(ASSET_ROOT + '/cacert.pem'), True)
+    if data is None:
+        raise RuntimeError('Unreadable asset: cacert.pem')
+    if os.path.isfile(dst):
+        with open(dst, 'rb') as stream:
+            if hashlib.sha256(stream.read()).digest() == \
+                    hashlib.sha256(data).digest():
+                return False
+    _atomic_write(dst, data)
+    return True
 
 
 def read_asset_manifest(vfs):
@@ -98,6 +228,144 @@ def read_asset_json(vfs):
     if raw is None:
         raise RuntimeError('Missing packaged client config: %s' % CLIENT_JSON)
     return json.loads(raw.decode('utf-8'))
+
+
+_poc_bridges = {'installed': False, 'keyboard': None, 'audio': None}
+
+
+def _install_android_bridges(base):
+    """Wire host bridges onto ShowBase once it exists (best-effort)."""
+    from direct.showbase.DirectObject import DirectObject
+
+    # WindowInsets -> SafeArea provider (read by SafeArea.androidFractions).
+    try:
+        from android_game_keyboard import safe_area_fractions
+        base.androidSafeAreaFractions = safe_area_fractions
+    except Exception:
+        traceback.print_exc()
+
+    # Soft keyboard bridge (patched engine only; missing symbols on a
+    # stock wheel just leave IME unavailable, hardware keys still work).
+    try:
+        from android_game_keyboard import create_bridge
+        _poc_bridges['keyboard'] = create_bridge()
+        log('android IME keyboard bridge installed')
+    except Exception:
+        traceback.print_exc()
+
+    # Audio: app pause/resume + audio-focus -> ShowBase global audio
+    # override.  Two independent booleans dedupe the raw events (PAUSE
+    # and FOCUS_LOSS commonly arrive together on focus loss).
+    class _AudioBridge(DirectObject):
+        def __init__(self, show_base):
+            DirectObject.__init__(self)
+            self.show_base = show_base
+            self.app_paused = False
+            self.focus_held = True
+            self.accept('poc-app-pause', self._set_paused)
+            self.accept('poc-app-resume', self._set_resumed)
+            self.accept('poc-audio-focus-loss', self._focus_lost)
+            self.accept('poc-audio-focus-gain', self._focus_gained)
+            self.accept('poc-audio-focus-duck', self._focus_duck)
+
+        def _apply(self):
+            try:
+                if self.app_paused or not self.focus_held:
+                    self.show_base.disableAllAudio()
+                else:
+                    self.show_base.enableAllAudio()
+            except Exception:
+                traceback.print_exc()
+
+        def _set_paused(self, *args):
+            if not self.app_paused:
+                self.app_paused = True
+                log('poc-app-pause: disabling audio')
+                self._apply()
+
+        def _set_resumed(self, *args):
+            if self.app_paused:
+                self.app_paused = False
+                log('poc-app-resume: restoring audio')
+                self._apply()
+
+        def _focus_lost(self, *args):
+            if self.focus_held:
+                self.focus_held = False
+                log('audio focus lost: disabling audio')
+                self._apply()
+
+        def _focus_gained(self, *args):
+            if not self.focus_held:
+                self.focus_held = True
+                log('audio focus gained: restoring audio')
+                self._apply()
+
+        def _focus_duck(self, *args):
+            # Ducking would need a volume ramp; v1 logs only and keeps
+            # playing (OpenAL has no duck primitive exposed here).
+            log('audio focus duck (kept playing)')
+
+    try:
+        _poc_bridges['audio'] = _AudioBridge(base)
+    except Exception:
+        traceback.print_exc()
+
+    # One-time audio manager report (NullAudioManager fallback shows here).
+    try:
+        music = getattr(base, 'musicManager', None)
+        sfx = (getattr(base, 'sfxManagerList', None) or [None])[0]
+        log('audio managers: music=%s valid=%s sfx=%s valid=%s' % (
+            type(music).__name__, getattr(music, 'isValid', lambda: '?')(),
+            type(sfx).__name__, getattr(sfx, 'isValid', lambda: '?')()))
+    except Exception:
+        traceback.print_exc()
+
+    # SafeArea may already have installed with zero insets (provider
+    # was set only now); re-apply so fractions take effect at once.
+    try:
+        safe_area = getattr(base, 'safeArea', None)
+        if safe_area is not None:
+            safe_area.apply()
+            log('safe area insets=%r' % (safe_area.insets,))
+    except Exception:
+        traceback.print_exc()
+    return True
+
+
+def _poc_tick():
+    if not _poc_bridges['installed']:
+        import builtins
+        base = getattr(builtins, 'base', None)
+        if base is None:
+            return
+        try:
+            _poc_bridges['installed'] = _install_android_bridges(base)
+        except Exception:
+            traceback.print_exc()
+            _poc_bridges['installed'] = True  # don't retry every frame
+            return
+    bridge = _poc_bridges.get('keyboard')
+    if bridge is not None:
+        try:
+            bridge.tick()
+        except Exception:
+            traceback.print_exc()
+            _poc_bridges['keyboard'] = None
+
+
+def install_android_pump():
+    """Run _poc_tick once per TaskManager yield (once per frame)."""
+    from direct.task.Task import TaskManager
+
+    original = TaskManager.doYield
+
+    def pump(self, frame_start_time, next_task_time):
+        _poc_tick()
+        return original(self, frame_start_time, next_task_time)
+
+    TaskManager.doYield = pump
+    log('android bridge pump installed')
 
 
 def main():
@@ -124,27 +392,12 @@ def main():
     log('packaged client config server=%s username=%s'
         % (client.get('server'), client.get('username')))
 
-    marker = os.path.join(resources_dir, EXTRACT_MARKER)
-    if not os.path.isfile(marker):
-        t0 = time.time()
-        manifest = read_asset_manifest(vfs)
-        n_resources = extract_files(
-            vfs, ASSET_ROOT + '/resources', manifest['resources'],
-            resources_dir)
-        n_config = extract_files(
-            vfs, ASSET_ROOT + '/config', manifest['config'],
-            os.path.join(game_dir, 'config'))
-        # DC files are loaded by relative path (dc-file astron/dclass/*.dc).
-        n_dclass = extract_files(
-            vfs, ASSET_ROOT + '/astron/dclass', manifest['dclass'],
-            os.path.join(game_dir, 'astron', 'dclass'))
-        with open(marker, 'w') as stream:
-            stream.write('resources=%d config=%d dclass=%d\n'
-                         % (n_resources, n_config, n_dclass))
-        log('extracted %d resource, %d config and %d dclass files in %.1fs'
-            % (n_resources, n_config, n_dclass, time.time() - t0))
-    else:
-        log('bundled resources already extracted')
+    # Refresh bundled resources/config/dclass to the packaged manifest
+    # (no-op for unchanged files; upgrades roll changed files forward
+    # without touching player prefs such as config/personal.prc).
+    manifest = read_asset_manifest(vfs)
+    ensure_extracted(vfs, manifest, resources_dir, game_dir,
+                     os.path.join(root, EXTRACT_STATE))
 
     # Frozen builds run with __debug__ False, so resource lookups use
     # "phase_N/..." relative to the game dir instead of
@@ -169,9 +422,10 @@ def main():
     cacert_src = Filename(ASSET_ROOT + '/cacert.pem')
     if vfs.isRegularFile(cacert_src):
         cacert_dst = os.path.join(root, 'cacert.pem')
-        if not os.path.isfile(cacert_dst):
-            with open(cacert_dst, 'wb') as stream:
-                stream.write(vfs.readFile(cacert_src, True))
+        # Refresh on every launch when the bundled CA file changed
+        # (APK upgrades carry newer CA bundles); never install a
+        # partial file (atomic write in install_cacert).
+        install_cacert(vfs, cacert_dst)
         os.environ['SSL_CERT_FILE'] = cacert_dst
         os.environ['REQUESTS_CA_BUNDLE'] = cacert_dst
         # Frozen certifi has no readable package path for
@@ -207,10 +461,12 @@ def main():
         loadPrcFileData('android-display', '''
 load-display pandagles2
 aux-display pandagles
+audio-library-name p3openal_audio
 notify-level-display info
 notify-level-gles2 info
 notify-level-androiddisplay info
 notify-level-glgsg info
+notify-level-audio info
 ''')
         loadPrcFile('config/general.prc')
         selection = GraphicsPipeSelection.getGlobalPtr()
@@ -221,6 +477,15 @@ notify-level-glgsg info
             ConfigVariableString('load-display', '').getValue(), pipe_names))
         pipe = selection.makeDefaultPipe()
         log('makeDefaultPipe -> %r' % (pipe,))
+    except Exception:
+        traceback.print_exc()
+
+    # Verified TLS is a hard requirement (never disabled): record the
+    # HTTPClient verification mode in the boot log on every launch.
+    try:
+        from panda3d.core import HTTPClient
+        log('HTTPClient verify-ssl=%r (VS_normal=%r)'
+            % (HTTPClient().getVerifySsl(), HTTPClient.VS_normal))
     except Exception:
         traceback.print_exc()
 
@@ -279,6 +544,48 @@ notify-level-glgsg info
     except Exception:
         traceback.print_exc()
 
+    # Android host bridges, pumped from TaskManager.doYield (the iOS
+    # boot uses the same hook): once ShowBase exists they publish
+    # WindowInsets fractions to SafeArea, drive the soft-keyboard
+    # bridge, and map app-pause/audio-focus events onto ShowBase's
+    # disableAllAudio/enableAllAudio.  All best-effort: a stock
+    # (unpatched) engine without the JNI bridge just logs and plays.
+    try:
+        install_android_pump()
+    except Exception:
+        traceback.print_exc()
+
+    # Dev-only TLS probe: if config/poc_tls_probe.txt exists (placed
+    # via adb run-as on a debuggable build; never shipped), fetch the
+    # URL inside it with strict verification through both requests
+    # and Panda's HTTPClient, log the outcome, and remove the file.
+    try:
+        probe_file = os.path.join(game_dir, 'config', 'poc_tls_probe.txt')
+        if os.path.isfile(probe_file):
+            with open(probe_file) as stream:
+                probe_url = stream.read().strip()
+            os.unlink(probe_file)
+            from panda3d.core import HTTPClient
+            http = HTTPClient()
+            log('TLS probe verify-ssl=%r (VS_normal=%r)'
+                % (http.getVerifySsl(), HTTPClient.VS_normal))
+            try:
+                import requests
+                resp = requests.get(probe_url, timeout=10)
+                log('TLS probe requests %s -> HTTP %s'
+                    % (probe_url, resp.status_code))
+            except Exception as exc:
+                log('TLS probe requests %s -> REJECTED %r'
+                    % (probe_url, exc))
+            try:
+                doc = http.getDocument(probe_url)
+                log('TLS probe HTTPClient %s -> %d bytes'
+                    % (probe_url, len(doc) if doc else 0))
+            except Exception as exc:
+                log('TLS probe HTTPClient %s -> REJECTED %r'
+                    % (probe_url, exc))
+    except Exception:
+        traceback.print_exc()
 
     log('starting client_main (%.1fs elapsed)' % (time.time() - start))
 

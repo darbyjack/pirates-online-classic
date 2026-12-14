@@ -9,7 +9,11 @@
 # Defaults: server 10.0.2.2 (Android emulator -> host loopback dev server),
 # resources: $POC_RESOURCES or /home/glare/dev/pirates-og/poc-resources.
 # Wheels, the bundletool jar and the dev signing key live in
-# ~/.cache/poc-android-classic (never in git).  Outputs land in dist/android/.
+# ~/.cache/poc-android-classic (never in git): stock rdb.name wheels in
+# wheels/stock, locally patched wheels (build-engine.sh) in
+# wheels/patched, hash-verified pure-Python deps in wheels/pure -- the
+# three are never mixed, so a patched wheel cannot silently replace a
+# stock one or vice versa.  Outputs land in dist/android/.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -49,33 +53,59 @@ export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/29.0.14206865"
 export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
 
 CACHE="${POC_ANDROID_CACHE:-${HOME:?}/.cache/poc-android-classic}"
-WHEELDIR="$CACHE/wheels"
-mkdir -p "$WHEELDIR" "$ROOT/dist/android"
+STOCKDIR="$CACHE/wheels/stock"
+PATCHEDDIR="$CACHE/wheels/patched"
+PUREDIR="$CACHE/wheels/pure"
+mkdir -p "$STOCKDIR" "$PATCHEDDIR" "$PUREDIR" "$ROOT/dist/android"
 if [[ -n "$PANDA_WHEEL" ]]; then
-    cp -f "$PANDA_WHEEL" "$WHEELDIR/$WHEEL_NAME"
-    echo "Using patched Panda wheel: $PANDA_WHEEL"
+    case "$ABI" in
+        arm64-v8a) ARCH_TOKEN="android_arm64" ;;
+        x86_64)    ARCH_TOKEN="android_x86_64" ;;
+    esac
+    if [[ "$(basename "$PANDA_WHEEL")" != *"$ARCH_TOKEN"* ]]; then
+        echo "--panda-wheel $(basename "$PANDA_WHEEL") does not match ABI $ABI (expected *$ARCH_TOKEN*)" >&2
+        exit 2
+    fi
+    SRC_WHEEL="$(realpath "$PANDA_WHEEL")"
+    DST_WHEEL="$PATCHEDDIR/$WHEEL_NAME"
+    # Skip the copy when source and destination are the same file
+    # (cp would fail with "are the same file").
+    if [[ "$SRC_WHEEL" != "$(realpath -m "$DST_WHEEL")" ]]; then
+        cp -f "$SRC_WHEEL" "$DST_WHEEL"
+    fi
+    WHEELDIR="$PATCHEDDIR"
+    echo "Using patched Panda wheel: $DST_WHEEL (sha256 $(sha256sum "$DST_WHEEL" | cut -d' ' -f1))"
 else
-    WHEEL="$WHEELDIR/$WHEEL_NAME"
+    WHEEL="$STOCKDIR/$WHEEL_NAME"
     if [[ ! -f "$WHEEL" ]] || [[ "$(sha256sum "$WHEEL" | cut -d' ' -f1)" != "$WHEEL_SHA" ]]; then
         curl --fail --location --retry 3 "https://rdb.name/$WHEEL_NAME" -o "$WHEEL"
     fi
     echo "$WHEEL_SHA  $WHEEL" | sha256sum --check --status
+    WHEELDIR="$STOCKDIR"
 fi
 
-# Pure-Python game dependencies, resolved by bdist_apps' pip download
-# against the Android wheel.  certifi's cacert.pem is assets-special-cased
-# by bdist_apps and installed by the boot code for verified TLS.
-REQUIREMENTS="$CACHE/requirements-game.txt"
-cat > "$REQUIREMENTS" <<EOF
---find-links=$WHEELDIR
-panda3d==1.11.0
-requests
-urllib3
-certifi
-charset-normalizer
-idna
-semidbm
-EOF
+# Pure-Python game dependencies: pinned + hash-verified downloads
+# (android/requirements-game.lock) are pre-staged into wheels/pure,
+# then bdist_apps resolves fully offline against the local wheels.
+# certifi's cacert.pem is assets-special-cased by bdist_apps and
+# installed by the boot code for verified TLS.
+LOCK="$ROOT/android/requirements-game.lock"
+LOCK_SHA="$(sha256sum "$LOCK" | cut -d' ' -f1)"
+MARKER="$PUREDIR/.verified-$LOCK_SHA"
+if [[ ! -f "$MARKER" ]]; then
+    uv run --python 3.13.15 --with pip python -m pip download \
+        --disable-pip-version-check --require-hashes \
+        -r "$LOCK" -d "$PUREDIR"
+    touch "$MARKER"
+fi
+REQUIREMENTS="$CACHE/requirements-game-$ABI.txt"
+{
+    echo "--no-index"
+    echo "--find-links=$WHEELDIR"
+    echo "--find-links=$PUREDIR"
+    echo "panda3d==1.11.0"
+    grep -E '^[A-Za-z0-9_.-]+==' "$LOCK" | awk '{sub(/\\$/, "", $1); print $1}'
+} > "$REQUIREMENTS"
 export POC_ANDROID_REQUIREMENTS_PATH="$REQUIREMENTS"
 export POC_ANDROID_ABIS="$ABI"
 

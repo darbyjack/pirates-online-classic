@@ -1,0 +1,10 @@
+# Pure-Python runtime deps of the Android game client (panda3d itself
+# comes from the verified stock/patched wheel cache, not PyPI).
+# Regenerate lock: uv pip compile --python-version 3.13 --generate-hashes \
+#   -o android/requirements-game.lock android/requirements-game.in
+requests
+urllib3
+certifi
+charset-normalizer
+idna
+semidbm
