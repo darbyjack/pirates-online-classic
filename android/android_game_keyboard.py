@@ -62,6 +62,7 @@ class AndroidKeyboardBridge:
         self.blur_after_input = None
         self.pending = []
         self._was_active = False
+        self._last_sync = None
 
     def press(self, button):
         self.device.button_down(button)
@@ -110,11 +111,17 @@ class AndroidKeyboardBridge:
                 self.entry = None
                 self.pending.clear()
                 entry = None
-        self.native.sync(
+        # Only cross JNI when the sync state actually changed: the
+        # Java side posts a UI-thread runnable per call, and syncing
+        # every frame floods the activity thread (ANRs).
+        sync_args = (
             self.session if entry is not None else 0,
             entry.get().encode("utf-8") if entry is not None else b"",
             int(entry["obscured"]) if entry is not None else 0,
         )
+        if sync_args != self._last_sync:
+            self._last_sync = sync_args
+            self.native.sync(*sync_args)
 
 
 def _load_native():
