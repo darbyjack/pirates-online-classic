@@ -98,8 +98,12 @@ LOCK="$ROOT/android/requirements-game.lock"
 LOCK_SHA="$(sha256sum "$LOCK" | cut -d' ' -f1)"
 MARKER="$PUREDIR/.verified-$LOCK_SHA"
 if [[ ! -f "$MARKER" ]]; then
+    # --platform any: these deps all ship py3-none-any wheels; a host
+    # platform wheel (e.g. charset_normalizer's C accelerator) would
+    # be useless in the Android app.
     uv run --python 3.13.15 --with pip python -m pip download \
         --disable-pip-version-check --require-hashes \
+        --only-binary=:all: --platform any \
         -r "$LOCK" -d "$PUREDIR"
     touch "$MARKER"
 fi
