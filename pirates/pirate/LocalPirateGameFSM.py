@@ -11,6 +11,7 @@ from pirates.piratesbase import PiratesGlobals
 from pirates.reputation import ReputationGlobals
 from pirates.interact import InteractiveBase
 from pirates.effects.Twister import Twister
+from pirates.world import IslandBench
 from pirates.uberdog.UberDogGlobals import InventoryType
 from pirates.piratesgui.RewardPanel import RewardPanel
 from .PlayerPirateGameFSM import PlayerPirateGameFSM
@@ -299,6 +300,7 @@ class LocalPirateGameFSM(PlayerPirateGameFSM):
         PlayerPirateGameFSM.exitWaterTreasureRoam(self)
 
     def enterTeleportOut(self, extraArgs = []):
+        IslandBench.record('teleportOutStart')
         self.notify.debug('enterTeleportOut() for avId: %d' % self.av.getDoId())
         self.av.motionFSM.request('MoveLock')
         self.av.controlManager.get('walk').lifter.setGravity(0.0)
@@ -387,6 +389,7 @@ class LocalPirateGameFSM(PlayerPirateGameFSM):
             base.transitions.noFade()
 
     def enterTeleportIn(self, extraArgs = []):
+        IslandBench.record_with_memory('teleportInStart')
         self.notify.debug('enterTeleportIn() for avId: %d' % self.av.getDoId())
         self.av.guiMgr.request('Cutscene')
         self.av.motionFSM.request('MoveLock')

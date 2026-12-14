@@ -6,6 +6,7 @@ from direct.task.Task import Task
 from direct.actor import *
 from direct.showbase.DirectObject import DirectObject
 from pirates.world import WorldGlobals
+from pirates.world import IslandBench
 from pirates.piratesbase import PiratesGlobals
 from pirates.piratesbase import PLocalizer
 from pirates.npc import NavySailor
@@ -1107,8 +1108,9 @@ class ClientArea(DirectObject):
         
         self.sfxNodes = []
         if base.config.GetBool('want-model-texture-cleanup', 1):
-            ModelPool.garbageCollect()
-            TexturePool.garbageCollect()
+            with IslandBench.timed('poolGarbageCollect'):
+                ModelPool.garbageCollect()
+                TexturePool.garbageCollect()
 
     def loadPiecesModels(self, modelBaseName, altId = None):
         loaderOptions = LoaderOptions(LoaderOptions.LFSearch)
