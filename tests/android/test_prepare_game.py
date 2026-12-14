@@ -129,7 +129,7 @@ class StagingManifestTests(unittest.TestCase):
         self.assertEqual(digest.hexdigest(), manifest_a['content_id'])
         # Same-size content change must change the entry hash (and id):
         # 'skip-tutorial #t' -> '#f' is the motivating case.
-        stage_c = self._stage({'phase_2/models/x.bam': b'BBBBBB'})
+        stage_c = self._stage({'phase_2/models/x.bam': b'BBBB'})
         entry_a = [e for e in manifest_a['sections']['resources']
                    if e['path'] == 'phase_2/models/x.bam'][0]
         manifest_c = json.loads(
