@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
 # Build patched Panda3D Android wheels (arm64 + x86_64) from source.
 #
-# Reproduces the wheels used for the Phase 2/3 game APKs:
+# Reproduces the wheels used for the Phase 2/3 game APKs (plus the
+# Phase 5 rendering fixes, in android/patches/):
 #   panda/src/androiddisplay   multitouch poc-touch-* contract, stable
 #                              primary-pointer tracking, cancel semantics,
 #                              final-coordinate correction on primary
 #                              release, POC_ANDROID_FILES_DIR before
 #                              Python starts
 #   panda/src/downloader       getaddrinfo flags that bionic accepts
-#   panda/src/glstuff          luminance/BGRA textures upload as RGBA on ES
+#   panda/src/glstuff          luminance/BGRA textures upload as RGBA on ES;
+#                              GLES2 munger decomposes indexed multi-strip
+#                              tristrips to triangles (driver drops them)
 #   pandatool/src/deploy-stub  files-dir env + no detach abort on exit
+#   panda3d-gles2-legacy-shader.patch (applied second)
+#                              multi-stage textures with faithful combine
+#                              ops, alpha-test discard, fog, guarded
+#                              lighting in the GLES2 default shader
 #
 # Inputs (all public, SHA-256 verified, cached under $POC_ENGINE_WORK):
 #   Panda3D source at PANDA_COMMIT, thirdparty-android.tar.gz (rdb.name),
@@ -82,11 +89,17 @@ git -C "$SRC" fetch -q origin "$PANDA_COMMIT" || true
 git -C "$SRC" checkout -q "$PANDA_COMMIT"
 git -C "$SRC" checkout HEAD -- panda/src/android panda/src/androiddisplay \
     panda/src/downloader pandatool/src/deploy-stub panda/src/glstuff \
+    panda/src/display/graphicsStateGuardian.cxx \
+    panda/src/gobj/shader.cxx panda/src/gobj/shader.h \
     makepanda/makepanda.py || true
 # The patch adds new POC*.java files; remove leftovers from a previous
 # run so git apply does not fail with "already exists".
 rm -f "$SRC"/panda/src/android/POC*.java
 git -C "$SRC" apply "$ROOT/android/patches/panda3d-android-multitouch.patch"
+# Phase 5: legacy fixed-function default shader for GLES2 (multi-stage
+# textures, alpha-test discard, fog, guarded lighting).  Applies on
+# top of the base patch; its hunks are disjoint from the base patch's.
+git -C "$SRC" apply "$ROOT/android/patches/panda3d-gles2-legacy-shader.patch"
 
 # --- thirdparty (fix two upstream packaging bugs) ----------------------------
 if [[ ! -d "$SRC/thirdparty" ]]; then

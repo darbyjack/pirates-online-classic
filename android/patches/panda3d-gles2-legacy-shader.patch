@@ -1,0 +1,725 @@
+diff --git a/panda/src/display/graphicsStateGuardian.cxx b/panda/src/display/graphicsStateGuardian.cxx
+index 9a318a233..13b348170 100644
+--- a/panda/src/display/graphicsStateGuardian.cxx
++++ b/panda/src/display/graphicsStateGuardian.cxx
+@@ -57,6 +57,7 @@
+ #include "colorScaleAttrib.h"
+ #include "clipPlaneAttrib.h"
+ #include "fogAttrib.h"
++#include "alphaTestAttrib.h"
+ #include "renderModeAttrib.h"
+ #include "config_pstatclient.h"
+ 
+@@ -1151,6 +1152,41 @@ fetch_ptr_parameter(Shader::ShaderMatSpec &spec, LVecBase4f *scratch) {
+   return nullptr;
+ }
+ 
++// Encodes one TextureStage combine argument for the SMO_ffp_combine_*_i
++// inputs consumed by the GLES2 default shader: source * 10 + operand, with
++// sources 0=texture, 1=constant, 2=primary color, 3=previous, 4=constant
++// color scale and 5=last saved result (undefined maps to texture, matching
++// get_texture_src_type in the GL fixed-function path).  Operands keep the
++// CombineOperand enum values (1=src color ... 4=one minus src alpha).
++static PN_stdfloat
++ffp_combine_arg(TextureStage::CombineSource source,
++                TextureStage::CombineOperand operand) {
++  int src;
++  switch (source) {
++  case TextureStage::CS_constant:
++    src = 1;
++    break;
++  case TextureStage::CS_primary_color:
++    src = 2;
++    break;
++  case TextureStage::CS_previous:
++    src = 3;
++    break;
++  case TextureStage::CS_constant_color_scale:
++    src = 4;
++    break;
++  case TextureStage::CS_last_saved_result:
++    src = 5;
++    break;
++  case TextureStage::CS_undefined:
++  case TextureStage::CS_texture:
++  default:
++    src = 0;
++    break;
++  }
++  return (PN_stdfloat)(src * 10 + (int)operand);
++}
++
+ /**
+  * See fetch_specified_value
+  */
+@@ -1267,6 +1303,114 @@ fetch_specified_part(Shader::ShaderMatInput part, InternalName *name,
+     into[1] = LCAST(float, fog->get_color());
+     return;
+   }
++  case Shader::SMO_ffp_state: {
++    // (alpha compare func, alpha reference, fog mode or -1, has lights)
++    // Consumed by the GLES2 default shader (p3d_FFPState in both stages).
++    const AlphaTestAttrib *target_alpha = (const AlphaTestAttrib *)
++      _target_rs->get_attrib_def(AlphaTestAttrib::get_class_slot());
++    const FogAttrib *target_fog = (const FogAttrib *)
++      _target_rs->get_attrib_def(FogAttrib::get_class_slot());
++    Fog *fog = target_fog->get_fog();
++    PN_stdfloat fog_mode = (fog != nullptr) ? (PN_stdfloat)fog->get_mode() : -1.0f;
++    const LightAttrib *target_light = (const LightAttrib *)
++      _target_rs->get_attrib_def(LightAttrib::get_class_slot());
++    PN_stdfloat has_lights =
++      (target_light->has_any_on_light() && !target_light->has_all_off()) ? 1.0f : 0.0f;
++    into[0].set((PN_stdfloat)target_alpha->get_mode(),
++                target_alpha->get_reference_alpha(), fog_mode, has_lights);
++    return;
++  }
++  case Shader::SMO_ffp_texmodes: {
++    // One texenv mode code per stage: 0 skip, 1 modulate, 2 decal,
++    // 3 replace, 4 add, 5 blend, 6 blend color scale, 7 combine.
++    // Stages are taken from the (unfiltered) target RenderState, capped
++    // at four and at the GSG max stage count, exactly like the existing
++    // SMO_texmat_i / SMO_texcolor_i fetchers and the STO_stage_i texture
++    // binding: filtering in determine_target_texture() only reorders
++    // away stages beyond the cap.
++    LVecBase4 modes(0, 0, 0, 0);
++    const TextureAttrib *ta;
++    if (_target_rs->get_attrib(ta)) {
++      // count is 1 here (a single vec4 holding all four stage codes).
++      int num_stages = std::min(4, get_max_texture_stages());
++      num_stages = std::min(num_stages, (int)ta->get_num_on_stages());
++      for (int i = 0; i < num_stages; ++i) {
++        TextureStage *ts = ta->get_on_stage(i);
++        switch (ts->get_mode()) {
++        case TextureStage::M_modulate:
++        case TextureStage::M_modulate_glow:
++        case TextureStage::M_modulate_gloss:
++          modes[i] = 1;
++          break;
++        case TextureStage::M_decal:
++          modes[i] = 2;
++          break;
++        case TextureStage::M_replace:
++          modes[i] = 3;
++          break;
++        case TextureStage::M_add:
++          modes[i] = 4;
++          break;
++        case TextureStage::M_blend:
++          modes[i] = 5;
++          break;
++        case TextureStage::M_blend_color_scale:
++          modes[i] = 6;
++          break;
++        case TextureStage::M_combine:
++          modes[i] = 7;
++          break;
++        default:
++          break;
++        }
++      }
++    }
++    into[0].set(modes[0], modes[1], modes[2], modes[3]);
++    return;
++  }
++  case Shader::SMO_ffp_combine_a_i:
++  case Shader::SMO_ffp_combine_b_i:
++  case Shader::SMO_ffp_combine_c_i: {
++    // Per-stage M_combine descriptors (see ffp_combine_arg).  Filled for
++    // every stage, not just M_combine ones, because the saved-result
++    // flag in combine_a applies to all texenv modes.
++    const TextureAttrib *ta;
++    int num_stages = 0;
++    if (_target_rs->get_attrib(ta)) {
++      num_stages = std::min(count, 4);
++      num_stages = std::min(num_stages, get_max_texture_stages());
++      num_stages = std::min(num_stages, (int)ta->get_num_on_stages());
++    }
++    for (int i = 0; i < count; ++i) {
++      if (i < num_stages) {
++        TextureStage *ts = ta->get_on_stage(i);
++        if (part == Shader::SMO_ffp_combine_a_i) {
++          into[i].set((PN_stdfloat)ts->get_combine_rgb_mode(),
++                      (PN_stdfloat)ts->get_combine_alpha_mode(),
++                      ts->get_saved_result() ? 1.0f : 0.0f, 0);
++        } else if (part == Shader::SMO_ffp_combine_b_i) {
++          into[i].set(ffp_combine_arg(ts->get_combine_rgb_source0(),
++                                      ts->get_combine_rgb_operand0()),
++                      ffp_combine_arg(ts->get_combine_rgb_source1(),
++                                      ts->get_combine_rgb_operand1()),
++                      ffp_combine_arg(ts->get_combine_rgb_source2(),
++                                      ts->get_combine_rgb_operand2()),
++                      ffp_combine_arg(ts->get_combine_alpha_source0(),
++                                      ts->get_combine_alpha_operand0()));
++        } else {
++          into[i].set(ffp_combine_arg(ts->get_combine_alpha_source1(),
++                                      ts->get_combine_alpha_operand1()),
++                      ffp_combine_arg(ts->get_combine_alpha_source2(),
++                                      ts->get_combine_alpha_operand2()),
++                      (PN_stdfloat)ts->get_rgb_scale(),
++                      (PN_stdfloat)ts->get_alpha_scale());
++        }
++      } else {
++        into[i].set(0, 0, 0, 0);
++      }
++    }
++    return;
++  }
+   case Shader::SMO_alight_x: {
+     const NodePath &np = _target_shader->get_shader_input_nodepath(name);
+     nassertv(!np.is_empty());
+diff --git a/panda/src/glstuff/glGraphicsStateGuardian_src.cxx b/panda/src/glstuff/glGraphicsStateGuardian_src.cxx
+index 1d7ed7dde..7e9c87527 100644
+--- a/panda/src/glstuff/glGraphicsStateGuardian_src.cxx
++++ b/panda/src/glstuff/glGraphicsStateGuardian_src.cxx
+@@ -199,7 +199,14 @@ static const string default_vshader =
+   "out vec3 texcoord;\n"
+   "out vec4 color;\n"
+   "uniform mat4 p3d_ModelViewProjectionMatrix;\n"
+-#else
++  "uniform mat4 p3d_TextureMatrix;\n"
++  "uniform vec4 p3d_ColorScale;\n"
++  "void main(void) {\n"
++  "  gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;\n"
++  "  texcoord = (p3d_TextureMatrix * p3d_MultiTexCoord0).xyw;\n"
++  "  color = p3d_Color * p3d_ColorScale;\n"
++  "}\n";
++#elif defined(OPENGLES_1)
+   "#version 100\n"
+   "precision mediump float;\n"
+   "attribute vec4 p3d_Vertex;\n"
+@@ -213,7 +220,6 @@ static const string default_vshader =
+   "varying mediump vec3 texcoord;\n"
+   "uniform mat4 p3d_ModelViewProjectionMatrix;\n"
+   "#endif\n"
+-#endif
+   "uniform mat4 p3d_TextureMatrix;\n"
+   "uniform vec4 p3d_ColorScale;\n"
+   "void main(void) {\n"
+@@ -221,6 +227,92 @@ static const string default_vshader =
+   "  texcoord = (p3d_TextureMatrix * p3d_MultiTexCoord0).xyw;\n"
+   "  color = p3d_Color * p3d_ColorScale;\n"
+   "}\n";
++#else
++  // GLES2: emulate the fixed-function parts the game relies on: up to
++  // four texture stages (projective texcoords), fog, and simple
++  // per-vertex diffuse lighting.  The no-light and no-normal cases are
++  // forced to an identity light factor, preserving the previous unlit
++  // output for geometry that has no lights or no normals.
++  "#version 100\n"
++  "precision mediump float;\n"
++  "attribute vec4 p3d_Vertex;\n"
++  "attribute vec4 p3d_Color;\n"
++  "attribute vec4 p3d_Normal;\n"
++  "attribute vec4 p3d_MultiTexCoord0;\n"
++  "attribute vec4 p3d_MultiTexCoord1;\n"
++  "attribute vec4 p3d_MultiTexCoord2;\n"
++  "attribute vec4 p3d_MultiTexCoord3;\n"
++  "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
++  "varying highp vec3 texcoord0;\n"
++  "varying highp vec3 texcoord1;\n"
++  "varying highp vec3 texcoord2;\n"
++  "varying highp vec3 texcoord3;\n"
++  "uniform highp mat4 p3d_ModelViewProjectionMatrix;\n"
++  "#else\n"
++  "varying mediump vec3 texcoord0;\n"
++  "varying mediump vec3 texcoord1;\n"
++  "varying mediump vec3 texcoord2;\n"
++  "varying mediump vec3 texcoord3;\n"
++  "uniform mat4 p3d_ModelViewProjectionMatrix;\n"
++  "#endif\n"
++  "varying lowp vec4 color;\n"
++  "varying float fogdist;\n"
++  "uniform mat4 p3d_ModelViewMatrix;\n"
++  "uniform mat3 p3d_NormalMatrix;\n"
++  "uniform mat4 p3d_TextureMatrix[4];\n"
++  "uniform vec4 p3d_ColorScale;\n"
++  "uniform vec4 p3d_FFPState;\n"
++  "struct LightSourceFFP { vec4 diffuse; vec4 position; vec3 attenuation; vec4 spotDirection; float spotCosCutoff; float spotExponent; };\n"
++  "uniform LightSourceFFP p3d_LightSource[4];\n"
++  "struct LightModelFFP { vec4 ambient; };\n"
++  "uniform LightModelFFP p3d_LightModel;\n"
++  "struct MaterialFFP { vec4 ambient; vec4 diffuse; vec4 emission; };\n"
++  "uniform MaterialFFP p3d_Material;\n"
++  "vec3 light_diffuse(vec4 diffuse, vec4 position, vec3 attenuation, vec4 spotDirection, float spotCosCutoff, float spotExponent, vec3 n, vec4 viewpos) {\n"
++  "  vec3 ldir;\n"
++  "  float atten = 1.0;\n"
++  "  if (position.w < 0.5) {\n"
++  "    float nl = length(position.xyz);\n"
++  "    if (nl < 0.0001) return vec3(0.0);\n"
++  "    ldir = position.xyz / nl;\n"
++  "  } else {\n"
++  "    vec3 lv = position.xyz - viewpos.xyz;\n"
++  "    float dist = length(lv);\n"
++  "    if (dist < 0.0001) return vec3(0.0);\n"
++  "    ldir = lv / dist;\n"
++  "    atten = 1.0 / max(attenuation.x + attenuation.y * dist + attenuation.z * dist * dist, 0.0001);\n"
++  "    if (spotCosCutoff > -0.999) {\n"
++  "      float sl = length(spotDirection.xyz);\n"
++  "      if (sl > 0.0001) {\n"
++  "        float cosang = dot(-ldir, spotDirection.xyz / sl);\n"
++  "        if (cosang < spotCosCutoff) return vec3(0.0);\n"
++  "        if (spotExponent > 0.001) atten *= pow(clamp((cosang - spotCosCutoff) / max(1.0 - spotCosCutoff, 0.0001), 0.0, 1.0), spotExponent);\n"
++  "      }\n"
++  "    }\n"
++  "  }\n"
++  "  return diffuse.rgb * (max(dot(n, ldir), 0.0) * atten);\n"
++  "}\n"
++  "void main(void) {\n"
++  "  vec4 viewpos = p3d_ModelViewMatrix * p3d_Vertex;\n"
++  "  gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;\n"
++  "  texcoord0 = (p3d_TextureMatrix[0] * p3d_MultiTexCoord0).xyw;\n"
++  "  texcoord1 = (p3d_TextureMatrix[1] * p3d_MultiTexCoord1).xyw;\n"
++  "  texcoord2 = (p3d_TextureMatrix[2] * p3d_MultiTexCoord2).xyw;\n"
++  "  texcoord3 = (p3d_TextureMatrix[3] * p3d_MultiTexCoord3).xyw;\n"
++  "  fogdist = abs(viewpos.z);\n"
++  "  vec3 lit = vec3(1.0);\n"
++  "  vec3 n = p3d_NormalMatrix * p3d_Normal.xyz;\n"
++  "  if (p3d_FFPState.w > 0.5 && dot(n, n) > 0.001) {\n"
++  "    n = normalize(n);\n"
++  "    vec3 sum = light_diffuse(p3d_LightSource[0].diffuse, p3d_LightSource[0].position, p3d_LightSource[0].attenuation, p3d_LightSource[0].spotDirection, p3d_LightSource[0].spotCosCutoff, p3d_LightSource[0].spotExponent, n, viewpos);\n"
++  "    sum += light_diffuse(p3d_LightSource[1].diffuse, p3d_LightSource[1].position, p3d_LightSource[1].attenuation, p3d_LightSource[1].spotDirection, p3d_LightSource[1].spotCosCutoff, p3d_LightSource[1].spotExponent, n, viewpos);\n"
++  "    sum += light_diffuse(p3d_LightSource[2].diffuse, p3d_LightSource[2].position, p3d_LightSource[2].attenuation, p3d_LightSource[2].spotDirection, p3d_LightSource[2].spotCosCutoff, p3d_LightSource[2].spotExponent, n, viewpos);\n"
++  "    sum += light_diffuse(p3d_LightSource[3].diffuse, p3d_LightSource[3].position, p3d_LightSource[3].attenuation, p3d_LightSource[3].spotDirection, p3d_LightSource[3].spotCosCutoff, p3d_LightSource[3].spotExponent, n, viewpos);\n"
++  "    lit = p3d_LightModel.ambient.rgb * p3d_Material.ambient.rgb + p3d_Material.diffuse.rgb * sum + p3d_Material.emission.rgb;\n"
++  "  }\n"
++  "  color = p3d_Color * p3d_ColorScale * vec4(lit, 1.0);\n"
++  "}\n";
++#endif
+ 
+ #ifndef OPENGLES
+ // This version of the shader is used if vertices-float64 is enabled.
+@@ -278,7 +370,12 @@ static const string default_fshader =
+   "out vec4 p3d_FragColor;\n"
+   "uniform sampler2D p3d_Texture0;\n"
+   "uniform vec4 p3d_TexAlphaOnly;\n"
+-#else
++  "void main(void) {\n"
++  "  p3d_FragColor = textureProj(p3d_Texture0, texcoord);\n"
++  "  p3d_FragColor += p3d_TexAlphaOnly;\n" // Hack for text rendering
++  "  p3d_FragColor *= color;\n"
++  "}\n";
++#elif defined(OPENGLES_1)
+   "#version 100\n"
+   "precision mediump float;\n"
+   "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+@@ -289,19 +386,156 @@ static const string default_fshader =
+   "varying lowp vec4 color;\n"
+   "uniform lowp sampler2D p3d_Texture0;\n"
+   "uniform lowp vec4 p3d_TexAlphaOnly;\n"
+-#endif
+   "void main(void) {\n"
+-#ifndef OPENGLES
+-  "  p3d_FragColor = textureProj(p3d_Texture0, texcoord);\n"
+-  "  p3d_FragColor += p3d_TexAlphaOnly;\n" // Hack for text rendering
+-  "  p3d_FragColor *= color;\n"
+-#else
+   "  gl_FragColor = texture2DProj(p3d_Texture0, texcoord);\n"
+   "  gl_FragColor += p3d_TexAlphaOnly;\n" // Hack for text rendering
+   "  gl_FragColor *= color;\n"
+-#endif
++  "}\n";
++#else
++  // GLES2 fixed-function emulation: up to four texture stages with the
++  // texenv modes from SMO_ffp_texmodes (0 skip, 1 modulate, 2 decal,
++  // 3 replace, 4 add, 5 blend, 6 blend color scale, 7 combine), alpha
++  // test discard, and fog.  M_blend follows Panda's own shader
++  // translation (shaderGenerator.cxx): lerp by tex.rgb toward the stage
++  // color; M_add saturates rgb and multiplies alpha, as in the iOS
++  // patch; M_decal keeps the previous alpha.
++  "#version 100\n"
++  "precision mediump float;\n"
++  "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
++  "varying highp vec3 texcoord0;\n"
++  "varying highp vec3 texcoord1;\n"
++  "varying highp vec3 texcoord2;\n"
++  "varying highp vec3 texcoord3;\n"
++  "varying highp float fogdist;\n"
++  "#else\n"
++  "varying mediump vec3 texcoord0;\n"
++  "varying mediump vec3 texcoord1;\n"
++  "varying mediump vec3 texcoord2;\n"
++  "varying mediump vec3 texcoord3;\n"
++  "varying mediump float fogdist;\n"
++  "#endif\n"
++  "varying lowp vec4 color;\n"
++  "uniform lowp sampler2D p3d_Texture0;\n"
++  "uniform lowp sampler2D p3d_Texture1;\n"
++  "uniform lowp sampler2D p3d_Texture2;\n"
++  "uniform lowp sampler2D p3d_Texture3;\n"
++  "uniform lowp vec4 p3d_TexAlphaOnly;\n"
++  "uniform vec4 p3d_FFPState;\n"
++  "uniform vec4 p3d_FFPTexModes;\n"
++  "uniform vec4 p3d_FFPCombineA[4];\n"
++  "uniform vec4 p3d_FFPCombineB[4];\n"
++  "uniform vec4 p3d_FFPCombineC[4];\n"
++  "uniform vec4 p3d_TexColor[4];\n"
++  "uniform vec4 p3d_ColorScale;\n"
++  "struct FogParameters { vec4 color; float density; float start; float end; float scale; };\n"
++  "uniform FogParameters p3d_Fog;\n"
++  "vec4 pick_src(float code, vec4 tex, vec4 cnst, vec4 prim, vec4 prev, vec4 saved, vec4 csc) {\n"
++  "  float s = floor(code / 10.0);\n"
++  "  if (s < 0.5) return tex;\n"
++  "  if (s < 1.5) return cnst;\n"
++  "  if (s < 2.5) return prim;\n"
++  "  if (s < 3.5) return prev;\n"
++  "  if (s < 4.5) return csc;\n"
++  "  return saved;\n"
++  "}\n"
++  "vec3 pick_rgb(float code, vec4 tex, vec4 cnst, vec4 prim, vec4 prev, vec4 saved, vec4 csc) {\n"
++  "  vec4 v = pick_src(code, tex, cnst, prim, prev, saved, csc);\n"
++  "  float op = mod(code, 10.0);\n"
++  "  if (op > 0.5 && op < 1.5) return v.rgb;\n"
++  "  if (op > 1.5 && op < 2.5) return 1.0 - v.rgb;\n"
++  "  if (op > 2.5 && op < 3.5) return vec3(v.a);\n"
++  "  if (op > 3.5) return vec3(1.0 - v.a);\n"
++  "  return vec3(v.a);\n"
++  "}\n"
++  "float pick_alpha(float code, vec4 tex, vec4 cnst, vec4 prim, vec4 prev, vec4 saved, vec4 csc) {\n"
++  "  vec4 v = pick_src(code, tex, cnst, prim, prev, saved, csc);\n"
++  "  float op = mod(code, 10.0);\n"
++  "  if (op > 0.5 && op < 1.5) return v.r;\n"
++  "  if (op > 1.5 && op < 2.5) return 1.0 - v.r;\n"
++  "  if (op > 3.5) return 1.0 - v.a;\n"
++  "  return v.a;\n"
++  "}\n"
++  "vec3 combine_rgb(float mode, vec3 a, vec3 b, vec3 c) {\n"
++  "  if (mode < 1.5) return a;\n"
++  "  if (mode < 2.5) return a * b;\n"
++  "  if (mode < 3.5) return clamp(a + b, 0.0, 1.0);\n"
++  "  if (mode < 4.5) return clamp(a + b - 0.5, 0.0, 1.0);\n"
++  "  if (mode < 5.5) return a * c + b * (1.0 - c);\n"
++  "  if (mode < 6.5) return clamp(a - b + 0.5, 0.0, 1.0);\n"
++  "  return vec3(clamp(4.0 * dot(a, b), 0.0, 1.0));\n"
++  "}\n"
++  "float combine_alpha(float mode, float a, float b, float c) {\n"
++  "  if (mode < 1.5) return a;\n"
++  "  if (mode < 2.5) return a * b;\n"
++  "  if (mode < 3.5) return clamp(a + b, 0.0, 1.0);\n"
++  "  if (mode < 4.5) return clamp(a + b - 0.5, 0.0, 1.0);\n"
++  "  if (mode < 5.5) return a * c + b * (1.0 - c);\n"
++  "  if (mode < 6.5) return clamp(a - b + 0.5, 0.0, 1.0);\n"
++  "  return a * b;\n"
++  "}\n"
++  "vec4 apply_stage(vec4 prev, vec4 tex, vec4 cnst, vec4 prim, vec4 saved, vec4 combA, vec4 combB, vec4 combC, float mode) {\n"
++  "  if (mode < 0.5) return prev;\n"
++  "  if (mode < 1.5) return prev * tex;\n"
++  "  if (mode < 2.5) return vec4(mix(prev.rgb, tex.rgb, tex.a), prev.a);\n"
++  "  if (mode < 3.5) return tex;\n"
++  "  if (mode < 4.5) return vec4(min(prev.rgb + tex.rgb, 1.0), prev.a * tex.a);\n"
++  "  if (mode < 5.5) return vec4(mix(prev.rgb, cnst.rgb, tex.rgb), prev.a * tex.a);\n"
++  "  if (mode < 6.5) return vec4(mix(prev.rgb, cnst.rgb * p3d_ColorScale.rgb, tex.rgb), prev.a * tex.a);\n"
++  "  vec4 csc = cnst * p3d_ColorScale;\n"
++  "  vec3 r = combine_rgb(combA.x, pick_rgb(combB.x, tex, cnst, prim, prev, saved, csc), pick_rgb(combB.y, tex, cnst, prim, prev, saved, csc), pick_rgb(combB.z, tex, cnst, prim, prev, saved, csc));\n"
++  "  float a = combine_alpha(combA.y, pick_alpha(combB.w, tex, cnst, prim, prev, saved, csc), pick_alpha(combC.x, tex, cnst, prim, prev, saved, csc), pick_alpha(combC.y, tex, cnst, prim, prev, saved, csc));\n"
++  "  return vec4(clamp(r * combC.z, 0.0, 1.0), clamp(a * combC.w, 0.0, 1.0));\n"
++  "}\n"
++  "bool alpha_passes(float a) {\n"
++  "  float func = p3d_FFPState.x;\n"
++  "  float ref = p3d_FFPState.y;\n"
++  "  if (func < 0.5 || func > 7.5) return true;\n"
++  "  if (func < 1.5) return false;\n"
++  "  if (func < 2.5) return a < ref;\n"
++  "  if (func < 3.5) return abs(a - ref) < 0.002;\n"
++  "  if (func < 4.5) return a <= ref;\n"
++  "  if (func < 5.5) return a > ref;\n"
++  "  if (func < 6.5) return abs(a - ref) >= 0.002;\n"
++  "  return a >= ref;\n"
++  "}\n"
++  "void main(void) {\n"
++  "  vec4 prim = color;\n"
++  "  vec4 prev = color;\n"
++  "  vec4 saved = color;\n"
++  "  vec4 c = color;\n"
++  "  if (p3d_FFPTexModes.x > 0.5) {\n"
++  "    c = apply_stage(prev, texture2DProj(p3d_Texture0, texcoord0) + p3d_TexAlphaOnly, p3d_TexColor[0], prim, saved, p3d_FFPCombineA[0], p3d_FFPCombineB[0], p3d_FFPCombineC[0], p3d_FFPTexModes.x);\n"
++  "    if (p3d_FFPCombineA[0].z > 0.5) { saved = c; } else { prev = c; }\n"
++  "  }\n"
++  "  if (p3d_FFPTexModes.y > 0.5) {\n"
++  "    c = apply_stage(prev, texture2DProj(p3d_Texture1, texcoord1), p3d_TexColor[1], prim, saved, p3d_FFPCombineA[1], p3d_FFPCombineB[1], p3d_FFPCombineC[1], p3d_FFPTexModes.y);\n"
++  "    if (p3d_FFPCombineA[1].z > 0.5) { saved = c; } else { prev = c; }\n"
++  "  }\n"
++  "  if (p3d_FFPTexModes.z > 0.5) {\n"
++  "    c = apply_stage(prev, texture2DProj(p3d_Texture2, texcoord2), p3d_TexColor[2], prim, saved, p3d_FFPCombineA[2], p3d_FFPCombineB[2], p3d_FFPCombineC[2], p3d_FFPTexModes.z);\n"
++  "    if (p3d_FFPCombineA[2].z > 0.5) { saved = c; } else { prev = c; }\n"
++  "  }\n"
++  "  if (p3d_FFPTexModes.w > 0.5) {\n"
++  "    c = apply_stage(prev, texture2DProj(p3d_Texture3, texcoord3), p3d_TexColor[3], prim, saved, p3d_FFPCombineA[3], p3d_FFPCombineB[3], p3d_FFPCombineC[3], p3d_FFPTexModes.w);\n"
++  "    if (p3d_FFPCombineA[3].z > 0.5) { saved = c; } else { prev = c; }\n"
++  "  }\n"
++  "  if (!alpha_passes(c.a)) discard;\n"
++  "  if (p3d_FFPState.z > -0.5) {\n"
++  "    float f;\n"
++  "    if (p3d_FFPState.z < 0.5) {\n"
++  "      f = (p3d_Fog.end - fogdist) * p3d_Fog.scale;\n"
++  "    } else if (p3d_FFPState.z < 1.5) {\n"
++  "      f = exp(-p3d_Fog.density * fogdist);\n"
++  "    } else {\n"
++  "      float d = p3d_Fog.density * fogdist;\n"
++  "      f = exp(-d * d);\n"
++  "    }\n"
++  "    c.rgb = mix(p3d_Fog.color.rgb, c.rgb, clamp(f, 0.0, 1.0));\n"
++  "  }\n"
++  "  gl_FragColor = c;\n"
+   "}\n";
+ #endif
++#endif
+ 
+ 
+ /**
+@@ -855,6 +1089,18 @@ reset() {
+     _inv_state_mask.clear_bit(FogAttrib::get_class_slot());
+   }
+ #endif
++#ifdef OPENGLES_2
++  // The GLES2 default shader consumes alpha-test, fog, light and material
++  // state as uniforms (see SMO_ffp_state), so track those slots here too.
++  // The corresponding _state_mask bits are set in
++  // set_state_and_transform() once the shader context has been updated.
++  if (!has_fixed_function_pipeline()) {
++    _inv_state_mask.clear_bit(AlphaTestAttrib::get_class_slot());
++    _inv_state_mask.clear_bit(MaterialAttrib::get_class_slot());
++    _inv_state_mask.clear_bit(LightAttrib::get_class_slot());
++    _inv_state_mask.clear_bit(FogAttrib::get_class_slot());
++  }
++#endif
+ 
+   // Output the vendor and version strings.
+   query_gl_version();
+@@ -3830,6 +4076,24 @@ reset() {
+     }
+   }
+ #endif
++#ifdef OPENGLES_2
++  if (!has_fixed_function_pipeline()) {
++    // The GLES2 default shader implements up to four fixed-function
++    // texture stages, so allow that many stages through
++    // determine_target_texture() (which filters to
++    // get_max_texture_stages()) when the device has the image units.
++    GLint max_texture_image_units = 0;
++    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &max_texture_image_units);
++    if (max_texture_image_units > 0) {
++      _max_texture_stages = std::min(4, (int)max_texture_image_units);
++    }
++
++    if (GLCAT.is_debug()) {
++      GLCAT.debug()
++        << "max texture stages = " << _max_texture_stages << "\n";
++    }
++  }
++#endif
+ 
+ #if !defined(OPENGLES_1) && !defined(__EMSCRIPTEN__)
+   _max_vertex_attrib_stride = -1;
+@@ -13095,6 +13359,19 @@ set_state_and_transform(const RenderState *target,
+   }
+ #endif
+ 
++#ifdef OPENGLES_2
++  if (!has_fixed_function_pipeline() && _current_shader_context != nullptr) {
++    // Alpha-test, fog, light and material state are consumed as uniforms
++    // by the (default) shader; they were already issued above via
++    // _current_shader_context->set_state_and_transform().  Record the
++    // slots as issued so the state-equality early-out stays valid.
++    _state_mask.set_bit(AlphaTestAttrib::get_class_slot());
++    _state_mask.set_bit(FogAttrib::get_class_slot());
++    _state_mask.set_bit(LightAttrib::get_class_slot());
++    _state_mask.set_bit(MaterialAttrib::get_class_slot());
++  }
++#endif
++
+   int stencil_slot = StencilAttrib::get_class_slot();
+   if (_target_rs->get_attrib(stencil_slot) != _state_rs->get_attrib(stencil_slot) ||
+       !_state_mask.get_bit(stencil_slot)) {
+diff --git a/panda/src/glstuff/glShaderContext_src.cxx b/panda/src/glstuff/glShaderContext_src.cxx
+index 54ce8fc2d..c75c6a511 100644
+--- a/panda/src/glstuff/glShaderContext_src.cxx
++++ b/panda/src/glstuff/glShaderContext_src.cxx
+@@ -23,11 +23,14 @@
+ #include "materialAttrib.h"
+ #include "shaderAttrib.h"
+ #include "fogAttrib.h"
++#include "alphaTestAttrib.h"
+ #include "lightAttrib.h"
+ #include "clipPlaneAttrib.h"
+ #include "renderModeAttrib.h"
+ #include "bamCache.h"
+ 
++#include <cstdio>
++
+ using std::dec;
+ using std::hex;
+ using std::max;
+@@ -950,6 +953,32 @@ reflect_uniform(int i, char *name_buffer, GLsizei name_buflen) {
+                                 : Shader::SMO_texmat_i;
+         bind._part[1] = Shader::SMO_identity;
+         bind._array_count = param_size;
++#ifdef OPENGLES_2
++        if (param_size > 1) {
++          // Query each array element's location instead of assuming the
++          // locations are consecutive (the iOS GLES2 patch did the same;
++          // the SMP_mat4_array upload path used elsewhere relies on a
++          // stride that not every ES driver guarantees for mat4 arrays).
++          for (int elem = 0; elem < param_size; ++elem) {
++            char elem_name[64];
++            snprintf(elem_name, sizeof(elem_name), "%s[%d]",
++                     param_name.c_str(), elem);
++            GLint elem_loc = _glgsg->_glGetUniformLocation(_glsl_program, elem_name);
++            if (elem_loc < 0) {
++              continue;
++            }
++            Shader::ShaderMatSpec elem_bind = bind;
++            elem_bind._id = arg_id;
++            elem_bind._id._name = elem_name;
++            elem_bind._id._seqno = elem_loc;
++            elem_bind._piece = Shader::SMP_mat4_whole;
++            elem_bind._index = elem;
++            elem_bind._array_count = 1;
++            _shader->cp_add_mat_spec(elem_bind);
++          }
++          return;
++        }
++#endif
+ 
+       } else if (matrix_name.size() > 15 &&
+                  matrix_name.substr(0, 12) == "LightSource[" &&
+@@ -1490,6 +1519,51 @@ reflect_uniform(int i, char *name_buffer, GLsizei name_buflen) {
+       _shader->cp_add_mat_spec(bind);
+       return;
+     }
++    if (noprefix == "FFPState" || noprefix == "FFPTexModes") {
++      if (param_type != GL_FLOAT_VEC4) {
++        GLCAT.error() << "p3d_" << noprefix << " should be vec4\n";
++        return;
++      }
++      Shader::ShaderMatSpec bind;
++      bind._id = arg_id;
++      bind._func = Shader::SMF_first;
++      bind._part[0] = (noprefix == "FFPState") ? Shader::SMO_ffp_state
++                                               : Shader::SMO_ffp_texmodes;
++      bind._arg[0] = nullptr;
++      bind._part[1] = Shader::SMO_identity;
++      bind._arg[1] = nullptr;
++      bind._piece = Shader::SMP_vec4;
++      _shader->cp_add_mat_spec(bind);
++      return;
++    }
++    if (noprefix == "FFPCombineA" || noprefix == "FFPCombineB" ||
++        noprefix == "FFPCombineC" || noprefix == "TexColor") {
++      if (param_type != GL_FLOAT_VEC4) {
++        GLCAT.error() << "p3d_" << noprefix << " should be vec4[]\n";
++        return;
++      }
++      Shader::ShaderMatSpec bind;
++      bind._id = arg_id;
++      bind._func = Shader::SMF_first;
++      bind._arg[0] = nullptr;
++      bind._part[1] = Shader::SMO_identity;
++      bind._arg[1] = nullptr;
++      bind._piece = Shader::SMP_vec4_array;
++      bind._array_count = param_size;
++      if (noprefix == "FFPCombineA") {
++        bind._part[0] = Shader::SMO_ffp_combine_a_i;
++      } else if (noprefix == "FFPCombineB") {
++        bind._part[0] = Shader::SMO_ffp_combine_b_i;
++      } else if (noprefix == "FFPCombineC") {
++        bind._part[0] = Shader::SMO_ffp_combine_c_i;
++      } else {
++        // Per-stage TextureStage colors, via the existing input.  Its
++        // SSD_frame dependency keeps animated stage colors live.
++        bind._part[0] = Shader::SMO_texcolor_i;
++      }
++      _shader->cp_add_mat_spec(bind);
++      return;
++    }
+     GLCAT.error() << "Unrecognized uniform name '" << param_name << "'!\n";
+     return;
+ 
+@@ -2288,6 +2362,10 @@ set_state_and_transform(const RenderState *target_rs,
+         target_rs->get_attrib(FogAttrib::get_class_slot())) {
+       altered |= Shader::SSD_fog;
+     }
++    if (state_rs->get_attrib(AlphaTestAttrib::get_class_slot()) !=
++        target_rs->get_attrib(AlphaTestAttrib::get_class_slot())) {
++      altered |= Shader::SSD_alpha_test;
++    }
+     if (state_rs->get_attrib(LightAttrib::get_class_slot()) !=
+         target_rs->get_attrib(LightAttrib::get_class_slot())) {
+       altered |= Shader::SSD_light;
+diff --git a/panda/src/gobj/shader.cxx b/panda/src/gobj/shader.cxx
+index 215046b51..127600d9b 100644
+--- a/panda/src/gobj/shader.cxx
++++ b/panda/src/gobj/shader.cxx
+@@ -502,6 +502,13 @@ cp_dependency(ShaderMatInput inp) {
+   if (inp == SMO_tex_is_alpha_i || inp == SMO_texcolor_i) {
+     dep |= SSD_texture | SSD_frame;
+   }
++  if (inp == SMO_ffp_state) {
++    dep |= SSD_alpha_test | SSD_fog | SSD_light;
++  }
++  if (inp == SMO_ffp_texmodes || inp == SMO_ffp_combine_a_i ||
++      inp == SMO_ffp_combine_b_i || inp == SMO_ffp_combine_c_i) {
++    dep |= SSD_texture;
++  }
+   if (inp == SMO_texconst_i) {
+     dep |= SSD_tex_gen;
+   }
+@@ -545,6 +552,11 @@ cp_size(ShaderMatInput inp) {
+   case SMO_texcolor_i:
+   case SMO_texconst_i:
+   case SMO_attr_pointparams:
++  case SMO_ffp_state:
++  case SMO_ffp_texmodes:
++  case SMO_ffp_combine_a_i:
++  case SMO_ffp_combine_b_i:
++  case SMO_ffp_combine_c_i:
+     return 1;
+ 
+   case SMO_identity:
+@@ -674,6 +686,9 @@ cp_add_mat_spec(ShaderMatSpec &spec) {
+           spec._part[i] == SMO_tex_is_alpha_i ||
+           spec._part[i] == SMO_light_source_i_packed ||
+           spec._part[i] == SMO_texscale_i ||
++          spec._part[i] == SMO_ffp_combine_a_i ||
++          spec._part[i] == SMO_ffp_combine_b_i ||
++          spec._part[i] == SMO_ffp_combine_c_i ||
+           spec._part[i] == SMO_texcolor_i) {
+         begin[i] = spec._index;
+         end[i] = spec._index + spec._array_count;
+diff --git a/panda/src/gobj/shader.h b/panda/src/gobj/shader.h
+index 6588a9c75..8b35c0afa 100644
+--- a/panda/src/gobj/shader.h
++++ b/panda/src/gobj/shader.h
+@@ -215,6 +215,23 @@ public:
+     // Point parameters
+     SMO_attr_pointparams,
+ 
++    // Fixed-function emulation state for the GLES2 default shader:
++    // (alpha compare func, alpha reference, fog mode or -1, has lights).
++    SMO_ffp_state,
++
++    // Per-stage fixed-function texenv mode codes for the GLES2 default
++    // shader, one component per stage (see graphicsStateGuardian.cxx).
++    SMO_ffp_texmodes,
++
++    // Per-stage M_combine descriptors for the GLES2 default shader:
++    // A = (combine rgb mode, combine alpha mode, saved-result flag, 0),
++    // B = (rgb arg0, rgb arg1, rgb arg2, alpha arg0), and
++    // C = (alpha arg1, alpha arg2, rgb scale, alpha scale), where each
++    // arg is encoded as source * 10 + operand.
++    SMO_ffp_combine_a_i,
++    SMO_ffp_combine_b_i,
++    SMO_ffp_combine_c_i,
++
+     SMO_INVALID
+   };
+ 
+@@ -324,6 +341,9 @@ public:
+     SSD_view_transform= 0x2000,
+     SSD_tex_gen      = 0x4000,
+     SSD_render_mode  = 0x8000,
++    // 0x4000 was taken by SSD_tex_gen in this tree (the iOS patch this is
++    // rebased from used 0x4000 for SSD_alpha_test), so take the next free bit.
++    SSD_alpha_test   = 0x10000,
+   };
+ 
+   enum ShaderBug {
