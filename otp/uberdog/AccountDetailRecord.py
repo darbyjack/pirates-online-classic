@@ -1,3 +1,5 @@
+from panda3d.core import ConfigVariableBool
+
 from otp.otpbase import OTPGlobals
 
 class SubDetailRecord:
@@ -56,6 +58,12 @@ class AccountDetailRecord:
     
     def canOpenChatAndNotGetBooted(self):
         if __debug__:
+            return True
+        # Frozen (-O) dev builds have __debug__ False: the developer
+        # login path never populates the chat privilege fields, which
+        # would disable typed chat entirely.  Match the unfrozen dev
+        # behavior when want-dev is set (production stays gated).
+        if ConfigVariableBool('want-dev', False).getValue():
             return True
         return self.openChatEnabled or self.createFriendsWithChat
     
