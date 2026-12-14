@@ -1350,7 +1350,7 @@ index cad4d2a3b..abc496557 100644
      hints.ai_socktype = SOCK_STREAM;
  
 diff --git a/panda/src/glstuff/glGeomMunger_src.cxx b/panda/src/glstuff/glGeomMunger_src.cxx
-index ac1ae0249..741771e68 100644
+index ac1ae0249..56831f5e7 100644
 --- a/panda/src/glstuff/glGeomMunger_src.cxx
 +++ b/panda/src/glstuff/glGeomMunger_src.cxx
 @@ -12,6 +12,7 @@
@@ -1361,48 +1361,54 @@ index ac1ae0249..741771e68 100644
  
  #ifdef OPENGLES
  #include <atomic>
-@@ -19,6 +20,21 @@
+@@ -19,6 +20,27 @@
  static std::atomic_flag warned_downgrade_float64 = ATOMIC_FLAG_INIT;
  #endif
  
 +#ifdef OPENGLES_2
-+// Android compatibility (Pirates Online Classic, Phase 5): gfxstream /
-+// SwiftShader drop every triangle strip's triangles past the first
-+// when a GeomTristrips primitive contains more than one internal
-+// strip (the egg2bam layout used by ~all game BAM geometry). Data,
-+// uploads and draw calls are correct; the triangles vanish in the
-+// driver. Decomposing affected primitives to indexed GeomTriangles
-+// at premunge (load/prepare) time renders correctly on the same
-+// driver. Set poc-convert-multistrip-tristrips #f to disable.
-+ConfigVariableBool poc_convert_multistrip_tristrips
++// Android compatibility (Pirates Online Classic, Phase 5): on
++// gfxstream/SwiftShader, indexed GeomTristrips lose triangles past
++// the first per strip -- for multi-strip primitives (the egg2bam
++// layout used by ~all game BAM geometry) and for single-strip
++// [0,1,3,2] cards (char_gui panels, sky dome bands). Data, uploads
++// and draw calls are correct; the triangles vanish between Panda's
++// draw and the driver. Decomposing indexed tristrips to
++// GeomTriangles at premunge (load/prepare) time renders correctly
++// on the same driver. Set poc-convert-indexed-tristrips #f to
++// disable (the old poc-convert-multistrip-tristrips name is kept
++// as an alias read below).
++ConfigVariableBool poc_convert_indexed_tristrips
++("poc-convert-indexed-tristrips", true,
++ "Convert indexed GeomTristrips to GeomTriangles for GLES2 drivers "
++ "that drop strip triangles (POC Android).");
++ConfigVariableBool poc_convert_multistrip_tristrips_alias
 +("poc-convert-multistrip-tristrips", true,
-+ "Convert indexed multi-strip GeomTristrips to GeomTriangles for "
-+ "GLES2 drivers that drop strip triangles (POC Android).");
++ "Legacy alias for poc-convert-indexed-tristrips.");
 +#endif  // OPENGLES_2
 +
  TypeHandle CLP(GeomMunger)::_type_handle;
  
  ALLOC_DELETED_CHAIN_DEF(CLP(GeomMunger));
-@@ -298,6 +314,89 @@ munge_format_impl(const GeomVertexFormat *orig,
+@@ -298,6 +320,89 @@ munge_format_impl(const GeomVertexFormat *orig,
    return format;
  }
  
 +/**
-+ * GLES2: replace indexed multi-strip GeomTristrips primitives with
-+ * their GeomTriangles decomposition.  No-op on other platforms and
-+ * when poc-convert-multistrip-tristrips is #f.
++ * GLES2: replace indexed GeomTristrips primitives with their
++ * GeomTriangles decomposition.  No-op on other platforms and when
++ * poc-convert-indexed-tristrips is #f.
 + */
 +static void poc_decompose_multistrips(CPT(Geom) &geom,
 +                                      CPT(GeomVertexData) &vertex_data) {
 +#ifdef OPENGLES_2
-+  if (!poc_convert_multistrip_tristrips) {
++  if (!poc_convert_indexed_tristrips ||
++      !poc_convert_multistrip_tristrips_alias) {
 +    return;
 +  }
 +
 +  const auto needs_conversion = [](const GeomPrimitive *prim) {
 +    return prim->get_type() == GeomTristrips::get_class_type() &&
 +           prim->is_indexed() &&
-+           prim->get_num_primitives() > 1 &&
 +           prim->get_index_type() != GeomEnums::NT_uint32;
 +  };
 +  // NT_uint32 is excluded because decompose_impl produces a

@@ -560,15 +560,29 @@ class RenderTest(ShowBase):
         np.setTransparency(TransparencyAttrib.MNone)
         np.setLightOff()
 
-        la_mip = _tex_lum('poc-la-mip', 128,
-                          lambda x, y, s: (int(255 * x / (s - 1)),
-                                           255 if y < s // 2 else 0),
-                          alpha2=True)
-        np = _place(root, 'indexed', 2, 1)
-        np.setTexture(mip_tex('x', la_mip))
+        # (2,1) SINGLE indexed tristrip, LONG (12 verts, 10 triangles
+        # zigzag ribbon) — Phase 5 sky/jail wedge isolation: does the
+        # defect also hit single strips beyond the first triangle?
+        vd = GeomVertexData('poc-longstrip', fmt, Geom.UHStatic)
+        pv, pn, pc, pt = writers(vd)
+        nstrip = 12
+        for i in range(nstrip):
+            x = -1 + 2.0 * i / (nstrip - 1)
+            z = 0.6 if i % 2 == 0 else -0.6
+            emit(pv, pn, pc, pt, (x, 0, z), (i / (nstrip - 1), 0.5 if i % 2 else 0),
+                 COL[i % 4])
+        prim = GeomTristrips(Geom.UHStatic)
+        prim.setIndexType(GeomPrimitive.NT_uint16)
+        for vi in range(nstrip):
+            prim.addVertex(vi)
+        prim.closePrimitive()
+        g = Geom(vd)
+        g.addPrimitive(prim)
+        node = GeomNode('poc-longstrip')
+        node.addGeom(g)
+        np = place(NodePath(node), 2, 1)
+        np.setTexture(quad_tex)
         np.setColorOff()
-        np.setTransparency(TransparencyAttrib.MAlpha)
-        np.setLightOff()
 
         # (3,1) terrain-like: RGB image + separate luminance alpha stage.
         st2 = TextureStage('poc-terrain-alpha')
@@ -598,9 +612,38 @@ class RenderTest(ShowBase):
         np.setTexture(checker)
         np.setColorOff()
         np.setLightOff()
-        DirectButton(parent=root, relief=None, frameColor=(1, 0, 0, 1),
-                     frameSize=(-CW, CW, -CH, CH),
-                     pos=(COLS[2], 0, ROWS[2]))
+        # (2,2) exact char_gui panel-card replica: stride-20 v3t2
+        # format, vertices TL,TR,BL,BR, indexed strip [0,1,3,2].
+        fmt20 = GeomVertexFormat.getV3n3t2()
+        # getV3n3t2 has stride 32; build true stride-20 (v3t2) format:
+        from panda3d.core import (GeomVertexArrayFormat, GeomVertexColumn,
+                                  GeomVertexFormat as _GVF)
+        _af = GeomVertexArrayFormat()
+        _af.addColumn('vertex', 3, GeomVertexColumn.NT_float32,
+                      GeomVertexColumn.CPoint)
+        _af.addColumn('texcoord', 2, GeomVertexColumn.NT_float32,
+                      GeomVertexColumn.CTexcoord)
+        _f20 = _GVF()
+        _f20.addArray(_af)
+        fmt20 = _GVF.registerFormat(_f20)
+        vd = GeomVertexData('poc-panelcard', fmt20, Geom.UHStatic)
+        _pv = GeomVertexWriter(vd, 'vertex')
+        _pt = GeomVertexWriter(vd, 'texcoord')
+        for i in (0, 1, 2, 3):  # TL,TR,BL,BR
+            _pv.addData3(*POS[i])
+            _pt.addData2(*UV[i])
+        prim = GeomTristrips(Geom.UHStatic)
+        prim.setIndexType(GeomPrimitive.NT_uint16)
+        for vi in (0, 1, 3, 2):
+            prim.addVertex(vi)
+        prim.closePrimitive()
+        g = Geom(vd)
+        g.addPrimitive(prim)
+        node = GeomNode('poc-panelcard')
+        node.addGeom(g)
+        np = place(NodePath(node), 2, 2)
+        np.setTexture(quad_tex)
+        np.setColorOff()
         DirectButton(parent=root, relief=None,
                      frameColor=(0.2, 0.4, 0.9, 1),
                      frameSize=(-CW, CW, -CH, CH),
