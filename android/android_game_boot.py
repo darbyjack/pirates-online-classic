@@ -627,9 +627,14 @@ notify-level-audio info
                 log('TLS probe requests %s -> REJECTED %r'
                     % (probe_url, exc))
             try:
-                doc = http.getDocument(probe_url)
-                log('TLS probe HTTPClient %s -> %d bytes'
-                    % (probe_url, len(doc) if doc else 0))
+                chan = http.getDocument(probe_url)
+                deadline = time.time() + 10
+                while time.time() < deadline and not chan.isDownloadComplete():
+                    time.sleep(0.1)
+                data = chan.downloadToRam()
+                log('TLS probe HTTPClient %s -> status=%s bytes=%d'
+                    % (probe_url, chan.getStatusCode(),
+                       len(data) if data else 0))
             except Exception as exc:
                 log('TLS probe HTTPClient %s -> REJECTED %r'
                     % (probe_url, exc))
