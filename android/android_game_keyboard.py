@@ -148,7 +148,10 @@ def create_bridge():
         if focus is None:
             return None
         entry = DirectGuiWidget.guiDict.get(focus.getId())
-        if (isinstance(entry, DirectEntry) and not entry.isEmpty()
+        # NOTE: no isEmpty() check (unlike the iOS bridge): the chat
+        # entry starts empty, and excluding empty entries would mean
+        # the IME never appears to type the first character.
+        if (isinstance(entry, DirectEntry)
                 and not entry.isHidden() and entry.guiItem.getActive()):
             return entry
         return None

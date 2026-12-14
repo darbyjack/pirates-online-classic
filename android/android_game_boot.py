@@ -249,25 +249,51 @@ def read_asset_json(vfs):
 _poc_bridges = {'installed': False, 'keyboard': None, 'audio': None}
 
 
+def _import_keyboard_module():
+    """Import android_game_keyboard, working around the frozen app's
+    missing ``_sysconfigdata__android_*`` module (ctypes imports
+    sysconfig, which looks the data module up by Android platform
+    name; the freezer only ships the host ``__x86_64_linux_gnu``
+    variant).  Aliasing it under the Android names is enough for
+    ctypes to import; the values are never used for path decisions.
+    """
+    try:
+        import _sysconfigdata__x86_64_linux_gnu as _scd
+    except Exception:
+        _scd = None
+    if _scd is not None:
+        for alias in ('_sysconfigdata__android_x86_64-linux-android',
+                      '_sysconfigdata__android_arm64-linux-android'):
+            sys.modules.setdefault(alias, _scd)
+    import android_game_keyboard
+    return android_game_keyboard
+
+
 def _install_android_bridges(base):
     """Wire host bridges onto ShowBase once it exists (best-effort)."""
     from direct.showbase.DirectObject import DirectObject
 
-    # WindowInsets -> SafeArea provider (read by SafeArea.androidFractions).
+    keyboard_mod = None
     try:
-        from android_game_keyboard import safe_area_fractions
-        base.androidSafeAreaFractions = safe_area_fractions
+        keyboard_mod = _import_keyboard_module()
     except Exception:
         traceback.print_exc()
 
+    # WindowInsets -> SafeArea provider (read by SafeArea.androidFractions).
+    if keyboard_mod is not None:
+        try:
+            base.androidSafeAreaFractions = keyboard_mod.safe_area_fractions
+        except Exception:
+            traceback.print_exc()
+
     # Soft keyboard bridge (patched engine only; missing symbols on a
     # stock wheel just leave IME unavailable, hardware keys still work).
-    try:
-        from android_game_keyboard import create_bridge
-        _poc_bridges['keyboard'] = create_bridge()
-        log('android IME keyboard bridge installed')
-    except Exception:
-        traceback.print_exc()
+    if keyboard_mod is not None:
+        try:
+            _poc_bridges['keyboard'] = keyboard_mod.create_bridge()
+            log('android IME keyboard bridge installed')
+        except Exception:
+            traceback.print_exc()
 
     # Audio: app pause/resume + audio-focus -> ShowBase global audio
     # override.  Two independent booleans dedupe the raw events (PAUSE

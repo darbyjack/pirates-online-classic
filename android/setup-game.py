@@ -51,6 +51,10 @@ setup(
                 # ShowBase.enableParticles importlib-loads these by name.
                 'direct.showbase.PhysicsManagerGlobal',
                 'direct.particles.ParticleManagerGlobal',
+                # ctypes (IME bridge) imports sysconfig, which looks up
+                # _sysconfigdata__android_* on device; boot aliases the
+                # host module under those names (see android_game_boot).
+                '_sysconfigdata__x86_64_linux_gnu',
             ] + DC_MODULES},
             'include_patterns': [
                 str(ROOT / 'resources' / '**'),
