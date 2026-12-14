@@ -59,7 +59,7 @@ class DynamicLightLoadingTests(unittest.TestCase):
             OTPRender=SimpleNamespace(renderReflection=Mock()))
         creatorMethods = loadMethods(
             'pirates/world/WorldCreator.py', 'WorldCreator',
-            {'createObject', 'createDynamicLight', 'getStaticRoot'}, namespace)
+            {'createObject', 'createDynamicLight'}, namespace)
         self.creator = type('Creator', (), creatorMethods)()
         self.creator.findObjectCategory = lambda objType: 'PROP_OBJ'
         self.creator.notify = Mock()
@@ -106,7 +106,14 @@ class DynamicLightLoadingTests(unittest.TestCase):
         self.assertEqual(self.area.dynamicLights, [light])
         self.area.addChildObj.assert_not_called()
         self.loader.loadModelCopy.assert_not_called()
-        prop = self.create({'Type': 'Barrel', 'Visual': {'Model': 'barrel'}}, dynamic=0)
+        # Prop geometry loads in the dynamic pass only. The static
+        # (dynamic=0) pass registers metadata and must not load models:
+        # loading props there too duplicated every static model load
+        # (~15s per teleport; see docs/island-cache-benchmarks.md).
+        self.assertIsNone(
+            self.create({'Type': 'Barrel', 'Visual': {'Model': 'barrel'}}, dynamic=0))
+        self.area.addChildObj.assert_not_called()
+        prop = self.create({'Type': 'Barrel', 'Visual': {'Model': 'barrel'}}, dynamic=1)
         self.assertFalse(prop.isEmpty())
         self.area.addChildObj.assert_called_once()
 
