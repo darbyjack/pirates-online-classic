@@ -436,17 +436,6 @@ class RenderTest(ShowBase):
         node = GeomNode('poc-ms')
         node.addGeom(g)
         place(NodePath(node), 0, 0)
-        try:
-            _gsg = self.win.getGsg()
-            _ctx = _gsg.getPreparedObjects().prepareGeomNow(g, _gsg)
-            _mg = _ctx.getGeom()
-            _mp = _mg.getPrimitive(0)
-            print('POC_PRIM_MUNGED %s ends=%s rows=%s'
-                  % ([_mp.getVertex(i) for i in range(_mp.getNumVertices())],
-                     list(_mp.getEnds()),
-                     _mg.getVertexData().getNumRows()), flush=True)
-        except Exception as _exc:
-            print('POC_PRIM_MUNGE_FAIL %r' % (_exc,), flush=True)
         # (0,0) control is cell (1,0) below: contiguous multi-close
         # strips without gaps/ends (previous construction).
 
@@ -764,135 +753,10 @@ class RenderTest(ShowBase):
                       % (self.win.saveScreenshot(out3), out3), flush=True)
             except Exception as exc:
                 print('POC_RENDER_TEST_SHOT3_ERROR %r' % (exc,), flush=True)
-        if t > 7.2 and not getattr(self, '_raw_done', False):
-            self._raw_done = True
-            try:
-                self._raw_gl_test()
-            except Exception as exc:
-                print('POC_RAW_GL_FAIL %r' % (exc,), flush=True)
         if t > 8.0:
             self._exit()
         return task.cont
 
-    def _raw_gl_test(self):
-        """Raw GLES2 strip draw bypassing Panda (driver-vs-engine split).
-
-        Two quads as ONE indexed strip with degenerate join:
-        indices [0,1,2,3, 3,4, 4,5,6,7], vertex colors RGBY per quad.
-        Clears magenta, draws, screenshot to render-test-raw.png.
-        """
-        import sys
-        import types as _types
-        # Frozen Android CPython lacks _sysconfigdata__android_*;
-        # ctypes imports it at module load. Stub it (we only need
-        # CDLL by soname, no find_library/config queries).
-        _stub_name = '_sysconfigdata__android_x86_64-linux-android'
-        if _stub_name not in sys.modules:
-            _stub = _types.ModuleType(_stub_name)
-            _stub.BUILD_GNU_TYPE = 'x86_64-linux-android'
-            _stub.HOST_GNU_TYPE = 'x86_64-linux-android'
-            _stub.PLATFORM = 'android'
-            sys.modules[_stub_name] = _stub
-        import ctypes
-        gl = ctypes.CDLL('libGLESv2.so')
-        GL_ARRAY_BUFFER = 0x8892
-        GL_ELEMENT_ARRAY_BUFFER = 0x8893
-        GL_STATIC_DRAW = 0x88E4
-        GL_TRIANGLE_STRIP = 0x0005
-        GL_UNSIGNED_SHORT = 0x1403
-        GL_FLOAT = 0x1406
-        GL_VERTEX_SHADER = 0x8B31
-        GL_FRAGMENT_SHADER = 0x8B20
-        GL_COMPILE_STATUS = 0x8B81
-        GL_LINK_STATUS = 0x8B82
-        GL_COLOR_BUFFER_BIT = 0x4000
-        GL_TRIANGLES = 0x0004
-
-        def cbuf(vals, fmt):
-            arr = (fmt * len(vals))(*vals)
-            return ctypes.cast(arr, ctypes.c_void_p), arr
-
-        # verts: pos xyz + color rgb, 8 verts (2 quads side by side)
-        verts = []
-        for ox in (-0.8, 0.0):
-            quad = [(-0.7, 0.4, 1, 0, 0), (0.7, 0.4, 0, 1, 0),
-                    (-0.7, -0.4, 0, 0, 1), (0.7, -0.4, 1, 1, 0)]
-            for (x, y, r, g, b) in quad:
-                verts.extend((x + ox + 0.4, y, 0.0, float(r), float(g),
-                              float(b)))
-        idx = [0, 1, 2, 3, 3, 4, 4, 5, 6, 7]
-        idx2 = [0, 1, 2, 2, 1, 3]  # same quad0 as GL_TRIANGLES control
-
-        vs_src = b'attribute vec4 p; attribute vec4 c; varying vec4 vc; void main(){vc=c; gl_Position=p;}'
-        fs_src = b'precision mediump float; varying vec4 vc; void main(){gl_FragColor=vc;}'
-        gl.glCreateShader.restype = ctypes.c_uint
-        gl.glCreateShader.argtypes = [ctypes.c_uint]
-        gl.glGenBuffers.argtypes = [ctypes.c_int, ctypes.c_void_p]
-        gl.glBindBuffer.argtypes = [ctypes.c_uint, ctypes.c_uint]
-        gl.glBufferData.argtypes = [ctypes.c_uint, ctypes.c_size_t,
-                                    ctypes.c_void_p, ctypes.c_uint]
-        gl.glVertexAttribPointer.argtypes = [ctypes.c_uint, ctypes.c_int,
-                                             ctypes.c_uint, ctypes.c_ubyte,
-                                             ctypes.c_size_t, ctypes.c_void_p]
-        gl.glEnableVertexAttribArray.argtypes = [ctypes.c_uint]
-        gl.glDrawElements.argtypes = [ctypes.c_uint, ctypes.c_int,
-                                      ctypes.c_uint, ctypes.c_void_p]
-        gl.glClearColor.argtypes = [ctypes.c_float] * 4
-        gl.glGetAttribLocation.restype = ctypes.c_int
-        gl.glGetAttribLocation.argtypes = [ctypes.c_uint, ctypes.c_char_p]
-
-        def shader(typ, src):
-            sh = gl.glCreateShader(typ)
-            arr = (ctypes.c_char_p * 1)(src)
-            gl.glShaderSource(sh, 1, arr, None)
-            gl.glCompileShader(sh)
-            ok = ctypes.c_int(0)
-            gl.glGetShaderiv(sh, GL_COMPILE_STATUS, ctypes.byref(ok))
-            print('POC_RAW_GL shader compile ok=%d' % ok.value, flush=True)
-            return sh
-
-        prog = gl.glCreateProgram()
-        gl.glAttachShader(prog, shader(GL_VERTEX_SHADER, vs_src))
-        gl.glAttachShader(prog, shader(GL_FRAGMENT_SHADER, fs_src))
-        gl.glLinkProgram(prog)
-        ok = ctypes.c_int(0)
-        gl.glGetProgramiv(prog, GL_LINK_STATUS, ctypes.byref(ok))
-        print('POC_RAW_GL link ok=%d' % ok.value, flush=True)
-        gl.glUseProgram(prog)
-        loc_p = gl.glGetAttribLocation(prog, b'p')
-        loc_c = gl.glGetAttribLocation(prog, b'c')
-        print('POC_RAW_GL locs p=%d c=%d' % (loc_p, loc_c), flush=True)
-
-        buf = ctypes.c_uint(0)
-        gl.glGenBuffers(1, ctypes.byref(buf))
-        gl.glBindBuffer(GL_ARRAY_BUFFER, buf)
-        _p, _arr = cbuf(verts, ctypes.c_float)
-        gl.glBufferData(GL_ARRAY_BUFFER, _arr._length_ * 4, _p,
-                        GL_STATIC_DRAW)
-        ibuf = ctypes.c_uint(0)
-        gl.glGenBuffers(1, ctypes.byref(ibuf))
-        gl.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibuf)
-        _ip, _iarr = cbuf(idx, ctypes.c_uint16)
-        gl.glBufferData(GL_ELEMENT_ARRAY_BUFFER, _iarr._length_ * 2, _ip,
-                        GL_STATIC_DRAW)
-        stride = 6 * 4
-        gl.glVertexAttribPointer(loc_p, 3, GL_FLOAT, 0, stride, None)
-        gl.glEnableVertexAttribArray(loc_p)
-        gl.glVertexAttribPointer(loc_c, 3, GL_FLOAT, 0, stride,
-                                 ctypes.c_void_p(12))
-        gl.glEnableVertexAttribArray(loc_c)
-        gl.glClearColor(1.0, 0.0, 1.0, 1.0)
-        gl.glClear(GL_COLOR_BUFFER_BIT)
-        # left half: indexed strip with degenerate join (both quads)
-        gl.glDrawElements(GL_TRIANGLE_STRIP, len(idx), GL_UNSIGNED_SHORT,
-                          None)
-        err = gl.glGetError()
-        print('POC_RAW_GL strip draw err=0x%x' % err, flush=True)
-        # right half control later in same image is not possible; the
-        # screenshot after this draw IS the test.
-        out = self._out_path.replace('.png', '-raw.png')
-        print('POC_RAW_GL saved=%r path=%s'
-              % (self.win.saveScreenshot(out), out), flush=True)
 
     def _default_out(self):
         base_dir = os.environ.get('POC_ANDROID_FILES_DIR')

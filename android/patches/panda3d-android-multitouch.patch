@@ -1349,6 +1349,144 @@ index cad4d2a3b..abc496557 100644
      hints.ai_family = support_ipv6 ? AF_UNSPEC : AF_INET;
      hints.ai_socktype = SOCK_STREAM;
  
+diff --git a/panda/src/glstuff/glGeomMunger_src.cxx b/panda/src/glstuff/glGeomMunger_src.cxx
+index ac1ae0249..741771e68 100644
+--- a/panda/src/glstuff/glGeomMunger_src.cxx
++++ b/panda/src/glstuff/glGeomMunger_src.cxx
+@@ -12,6 +12,7 @@
+  */
+ 
+ #include "dcast.h"
++#include "geomTristrips.h"
+ 
+ #ifdef OPENGLES
+ #include <atomic>
+@@ -19,6 +20,21 @@
+ static std::atomic_flag warned_downgrade_float64 = ATOMIC_FLAG_INIT;
+ #endif
+ 
++#ifdef OPENGLES_2
++// Android compatibility (Pirates Online Classic, Phase 5): gfxstream /
++// SwiftShader drop every triangle strip's triangles past the first
++// when a GeomTristrips primitive contains more than one internal
++// strip (the egg2bam layout used by ~all game BAM geometry). Data,
++// uploads and draw calls are correct; the triangles vanish in the
++// driver. Decomposing affected primitives to indexed GeomTriangles
++// at premunge (load/prepare) time renders correctly on the same
++// driver. Set poc-convert-multistrip-tristrips #f to disable.
++ConfigVariableBool poc_convert_multistrip_tristrips
++("poc-convert-multistrip-tristrips", true,
++ "Convert indexed multi-strip GeomTristrips to GeomTriangles for "
++ "GLES2 drivers that drop strip triangles (POC Android).");
++#endif  // OPENGLES_2
++
+ TypeHandle CLP(GeomMunger)::_type_handle;
+ 
+ ALLOC_DELETED_CHAIN_DEF(CLP(GeomMunger));
+@@ -298,6 +314,89 @@ munge_format_impl(const GeomVertexFormat *orig,
+   return format;
+ }
+ 
++/**
++ * GLES2: replace indexed multi-strip GeomTristrips primitives with
++ * their GeomTriangles decomposition.  No-op on other platforms and
++ * when poc-convert-multistrip-tristrips is #f.
++ */
++static void poc_decompose_multistrips(CPT(Geom) &geom,
++                                      CPT(GeomVertexData) &vertex_data) {
++#ifdef OPENGLES_2
++  if (!poc_convert_multistrip_tristrips) {
++    return;
++  }
++
++  const auto needs_conversion = [](const GeomPrimitive *prim) {
++    return prim->get_type() == GeomTristrips::get_class_type() &&
++           prim->is_indexed() &&
++           prim->get_num_primitives() > 1 &&
++           prim->get_index_type() != GeomEnums::NT_uint32;
++  };
++  // NT_uint32 is excluded because decompose_impl produces a
++  // uint16-indexed primitive, which cannot address >64K rows.
++  // (No game BAM uses uint32 indices; census: all NT_uint16.)
++
++  bool any = false;
++  for (int i = 0; i < geom->get_num_primitives(); ++i) {
++    if (needs_conversion(geom->get_primitive(i).p())) {
++      any = true;
++      break;
++    }
++  }
++  if (!any) {
++    return;
++  }
++
++  PT(Geom) new_geom = new Geom(vertex_data);
++  for (int i = 0; i < geom->get_num_primitives(); ++i) {
++    CPT(GeomPrimitive) prim = geom->get_primitive(i);
++    if (needs_conversion(prim.p())) {
++      // decompose() preserves shade model, usage hint and index
++      // type (uint16), expands each strip to triangles with correct
++      // winding, and drops degenerate join triangles.  Vertex data
++      // is shared unchanged, so normals/UVs/colors/animation and
++      // indexed vertex reuse are all preserved.
++      new_geom->add_primitive(prim->decompose());
++    } else {
++      new_geom->add_primitive(prim);
++    }
++  }
++  geom = new_geom;
++#else
++  (void)geom;
++  (void)vertex_data;
++#endif  // OPENGLES_2
++}
++
++/**
++ * Converts a Geom and/or its data as necessary.  On GLES2, additionally
++ * decomposes indexed multi-strip GeomTristrips into GeomTriangles (see
++ * poc_convert_multistrip_tristrips above): affected primitives are the
++ * egg2bam norm in the game assets and lose all but their first triangle
++ * per strip on gfxstream/SwiftShader.  Conversion happens once here, at
++ * premunge (model load / GeomNode prepare) time; the prepared GeomContext
++ * then renders the decomposed primitive for the geom's lifetime.
++ */
++void CLP(GeomMunger)::
++premunge_geom_impl(CPT(Geom) &geom, CPT(GeomVertexData) &vertex_data) {
++  StandardMunger::premunge_geom_impl(geom, vertex_data);
++  poc_decompose_multistrips(geom, vertex_data);
++}
++
++/**
++ * The state-dependent counterpart of premunge_geom_impl.  Lazy
++ * preparation (the normal render path for runtime-built geometry)
++ * goes through munge_geom, so the same conversion must happen here.
++ * munge_geom results are cached per (munger, geom), so conversion
++ * still happens once per geom, not per frame.
++ */
++void CLP(GeomMunger)::
++munge_geom_impl(CPT(Geom) &geom, CPT(GeomVertexData) &vertex_data,
++                Thread *current_thread) {
++  StandardMunger::munge_geom_impl(geom, vertex_data, current_thread);
++  poc_decompose_multistrips(geom, vertex_data);
++}
++
+ /**
+  * Given a source GeomVertexFormat, converts it if necessary to the
+  * appropriate format for rendering.
+diff --git a/panda/src/glstuff/glGeomMunger_src.h b/panda/src/glstuff/glGeomMunger_src.h
+index a3eae7c8b..cd576d9e4 100644
+--- a/panda/src/glstuff/glGeomMunger_src.h
++++ b/panda/src/glstuff/glGeomMunger_src.h
+@@ -39,6 +39,9 @@ protected:
+   virtual CPT(GeomVertexFormat) munge_format_impl(const GeomVertexFormat *orig,
+                                                   const GeomVertexAnimationSpec &animation);
+   virtual CPT(GeomVertexFormat) premunge_format_impl(const GeomVertexFormat *orig);
++  virtual void premunge_geom_impl(CPT(Geom) &geom, CPT(GeomVertexData) &vertex_data);
++  virtual void munge_geom_impl(CPT(Geom) &geom, CPT(GeomVertexData) &vertex_data,
++                               Thread *current_thread);
+ 
+   virtual int compare_to_impl(const GeomMunger *other) const;
+   virtual int geom_compare_to_impl(const GeomMunger *other) const;
 diff --git a/panda/src/glstuff/glGraphicsStateGuardian_src.cxx b/panda/src/glstuff/glGraphicsStateGuardian_src.cxx
 index 0c59c4f89..1d7ed7dde 100644
 --- a/panda/src/glstuff/glGraphicsStateGuardian_src.cxx
