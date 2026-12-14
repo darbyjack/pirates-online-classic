@@ -1,453 +1,35 @@
 diff --git a/makepanda/makepanda.py b/makepanda/makepanda.py
-index d78766efe..709e4651b 100755
+index d78766efe..1616440a4 100755
 --- a/makepanda/makepanda.py
 +++ b/makepanda/makepanda.py
-@@ -2122,6 +2122,10 @@ def CompileJava(target, src, opts):
- 
-     classpath = BracketNameWithQuotes(SDK["ANDROID_JAR"] + ":" + GetOutputDir() + "/classes")
-     cmd += "-cp " + classpath + " "
-+    # POC patch: single-file javac needs a sourcepath so cross-file
-+    # references (PandaActivity <-> POC* helpers) resolve regardless
-+    # of parallel target build order.
-+    cmd += "-sourcepath " + BracketNameWithQuotes(os.path.join("panda", "src", "android")) + " "
-     cmd += "-d " + GetOutputDir() + "/classes "
-     cmd += BracketNameWithQuotes(src)
-     oscmd(cmd)
-@@ -4967,6 +4971,14 @@ if GetTarget() == 'android':
+@@ -4967,6 +4967,13 @@ if GetTarget() == 'android':
      TargetAdd('org/panda3d/android/PandaActivity$2.class', opts=OPTS+['DEPENDENCYONLY'], input='PandaActivity.java')
      TargetAdd('org/panda3d/android/PythonActivity.class', opts=OPTS, input='PythonActivity.java')
      TargetAdd('org/panda3d/android/PythonActivity$ActivityResultListener.class', opts=OPTS+['DEPENDENCYONLY'], input='PythonActivity.java')
-+    # POC host bridge (Pirates Online Classic Android build): IME proxy
-+    # editor, connection, insets + audio-focus listeners, sync runnable.
-+    TargetAdd('org/panda3d/android/POCAndroidBridge.class', opts=OPTS, input='POCAndroidBridge.java')
-+    TargetAdd('org/panda3d/android/POCAudioFocusListener.class', opts=OPTS, input='POCAudioFocusListener.java')
-+    TargetAdd('org/panda3d/android/POCInsetsListener.class', opts=OPTS, input='POCInsetsListener.java')
-+    TargetAdd('org/panda3d/android/POCKeyboardConnection.class', opts=OPTS, input='POCKeyboardConnection.java')
-+    TargetAdd('org/panda3d/android/POCKeyboardEditor.class', opts=OPTS, input='POCKeyboardEditor.java')
-+    TargetAdd('org/panda3d/android/POCSyncRunnable.class', opts=OPTS, input='POCSyncRunnable.java')
++    # POC host bridge (Pirates Online Classic Android build): nested
++    # classes inside PandaActivity.java (single-file javac), d8 inputs.
++    TargetAdd('org/panda3d/android/PandaActivity$POCAudioFocusListener.class', opts=OPTS+['DEPENDENCYONLY'], input='PandaActivity.java')
++    TargetAdd('org/panda3d/android/PandaActivity$POCInsetsListener.class', opts=OPTS+['DEPENDENCYONLY'], input='PandaActivity.java')
++    TargetAdd('org/panda3d/android/PandaActivity$POCKeyboardEditor.class', opts=OPTS+['DEPENDENCYONLY'], input='PandaActivity.java')
++    TargetAdd('org/panda3d/android/PandaActivity$POCKeyboardEditor$POCKeyboardConnection.class', opts=OPTS+['DEPENDENCYONLY'], input='PandaActivity.java')
++    TargetAdd('org/panda3d/android/PandaActivity$POCSyncRunnable.class', opts=OPTS+['DEPENDENCYONLY'], input='PandaActivity.java')
  
      TargetAdd('classes.dex', input='org/panda3d/android/NativeIStream.class')
      TargetAdd('classes.dex', input='org/panda3d/android/NativeOStream.class')
-@@ -4975,6 +4987,12 @@ if GetTarget() == 'android':
+@@ -4975,6 +4982,11 @@ if GetTarget() == 'android':
      TargetAdd('classes.dex', input='org/panda3d/android/PandaActivity$2.class')
      TargetAdd('classes.dex', input='org/panda3d/android/PythonActivity.class')
      TargetAdd('classes.dex', input='org/panda3d/android/PythonActivity$ActivityResultListener.class')
-+    TargetAdd('classes.dex', input='org/panda3d/android/POCAndroidBridge.class')
-+    TargetAdd('classes.dex', input='org/panda3d/android/POCAudioFocusListener.class')
-+    TargetAdd('classes.dex', input='org/panda3d/android/POCInsetsListener.class')
-+    TargetAdd('classes.dex', input='org/panda3d/android/POCKeyboardConnection.class')
-+    TargetAdd('classes.dex', input='org/panda3d/android/POCKeyboardEditor.class')
-+    TargetAdd('classes.dex', input='org/panda3d/android/POCSyncRunnable.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/PandaActivity$POCAudioFocusListener.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/PandaActivity$POCInsetsListener.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/PandaActivity$POCKeyboardEditor.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/PandaActivity$POCKeyboardEditor$POCKeyboardConnection.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/PandaActivity$POCSyncRunnable.class')
  
      TargetAdd('p3android_composite1.obj', opts=OPTS, input='p3android_composite1.cxx')
      TargetAdd('libp3android.dll', input='p3android_composite1.obj')
-diff --git a/panda/src/android/POCAndroidBridge.java b/panda/src/android/POCAndroidBridge.java
-new file mode 100644
-index 000000000..a9fbd12b3
---- /dev/null
-+++ b/panda/src/android/POCAndroidBridge.java
-@@ -0,0 +1,37 @@
-+/**
-+ * PANDA 3D SOFTWARE
-+ * Copyright (c) Carnegie Mellon University.  All rights reserved.
-+ *
-+ * All use of this software is subject to the terms of the revised BSD
-+ * license.  You should have received a copy of this license along
-+ * with this source code in a file named "LICENSE."
-+ *
-+ * @file POCAndroidBridge.java
-+ *
-+ * Small shared helpers for the POC Android host classes.
-+ */
-+
-+package org.panda3d.android;
-+
-+import java.io.UnsupportedEncodingException;
-+
-+public class POCAndroidBridge {
-+    /** Encode as proper UTF-8 bytes for the JNI boundary (never
-+     *  modified UTF-16 / CESU-8, so emoji survive into Python). */
-+    public static byte[] utf8(String text) {
-+        try {
-+            return text.getBytes("UTF-8");
-+        } catch (UnsupportedEncodingException e) {
-+            // UTF-8 is guaranteed on Android; unreachable in practice.
-+            return new byte[0];
-+        }
-+    }
-+
-+    public static String fromUtf8(byte[] bytes) {
-+        try {
-+            return new String(bytes, "UTF-8");
-+        } catch (UnsupportedEncodingException e) {
-+            return "";
-+        }
-+    }
-+}
-diff --git a/panda/src/android/POCAudioFocusListener.java b/panda/src/android/POCAudioFocusListener.java
-new file mode 100644
-index 000000000..acdc5b633
---- /dev/null
-+++ b/panda/src/android/POCAudioFocusListener.java
-@@ -0,0 +1,24 @@
-+/**
-+ * PANDA 3D SOFTWARE
-+ * Copyright (c) Carnegie Mellon University.  All rights reserved.
-+ *
-+ * All use of this software is subject to the terms of the revised BSD
-+ * license.  You should have received a copy of this license along
-+ * with this source code in a file named "LICENSE."
-+ *
-+ * @file POCAudioFocusListener.java
-+ *
-+ * Forwards Android audio-focus changes to native code, which emits
-+ * poc-audio-focus-* events for the Python audio bridge.
-+ */
-+
-+package org.panda3d.android;
-+
-+import android.media.AudioManager;
-+
-+public class POCAudioFocusListener implements AudioManager.OnAudioFocusChangeListener {
-+    @Override
-+    public void onAudioFocusChange(int focusChange) {
-+        PandaActivity.nativeOnAudioFocus(focusChange);
-+    }
-+}
-diff --git a/panda/src/android/POCInsetsListener.java b/panda/src/android/POCInsetsListener.java
-new file mode 100644
-index 000000000..8d013f016
---- /dev/null
-+++ b/panda/src/android/POCInsetsListener.java
-@@ -0,0 +1,39 @@
-+/**
-+ * PANDA 3D SOFTWARE
-+ * Copyright (c) Carnegie Mellon University.  All rights reserved.
-+ *
-+ * All use of this software is subject to the terms of the revised BSD
-+ * license.  You should have received a copy of this license along
-+ * with this source code in a file named "LICENSE."
-+ *
-+ * @file POCInsetsListener.java
-+ *
-+ * Reports system-bar / cutout / IME insets to native code as
-+ * fractions of the decor size.  API 30+ only; instantiated by
-+ * PandaActivity behind a Build.VERSION guard.
-+ */
-+
-+package org.panda3d.android;
-+
-+import android.graphics.Insets;
-+import android.view.View;
-+import android.view.WindowInsets;
-+
-+public class POCInsetsListener implements View.OnApplyWindowInsetsListener {
-+    @Override
-+    public WindowInsets onApplyWindowInsets(View view, WindowInsets insets) {
-+        Insets rect = insets.getInsets(WindowInsets.Type.systemBars()
-+                | WindowInsets.Type.displayCutout()
-+                | WindowInsets.Type.ime());
-+        int width = view.getWidth();
-+        int height = view.getHeight();
-+        if (width > 0 && height > 0) {
-+            PandaActivity.nativeOnInsets(
-+                    rect.top / (float) height,
-+                    rect.left / (float) width,
-+                    rect.bottom / (float) height,
-+                    rect.right / (float) width);
-+        }
-+        return insets;
-+    }
-+}
-diff --git a/panda/src/android/POCKeyboardConnection.java b/panda/src/android/POCKeyboardConnection.java
-new file mode 100644
-index 000000000..a0b78c92e
---- /dev/null
-+++ b/panda/src/android/POCKeyboardConnection.java
-@@ -0,0 +1,46 @@
-+/**
-+ * PANDA 3D SOFTWARE
-+ * Copyright (c) Carnegie Mellon University.  All rights reserved.
-+ *
-+ * All use of this software is subject to the terms of the revised BSD
-+ * license.  You should have received a copy of this license along
-+ * with this source code in a file named "LICENSE."
-+ *
-+ * @file POCKeyboardConnection.java
-+ *
-+ * InputConnection for POCKeyboardEditor that tracks IME composition
-+ * state, so only committed text (not candidate previews) is
-+ * snapshotted to Python.
-+ */
-+
-+package org.panda3d.android;
-+
-+import android.view.inputmethod.BaseInputConnection;
-+
-+public class POCKeyboardConnection extends BaseInputConnection {
-+    private final POCKeyboardEditor editor;
-+
-+    public POCKeyboardConnection(POCKeyboardEditor editor, boolean fullEditor) {
-+        super(editor, fullEditor);
-+        this.editor = editor;
-+    }
-+
-+    @Override
-+    public boolean setComposingText(CharSequence text, int newCursorPosition) {
-+        editor.setComposing(true);
-+        return super.setComposingText(text, newCursorPosition);
-+    }
-+
-+    @Override
-+    public boolean finishComposingText() {
-+        boolean result = super.finishComposingText();
-+        editor.setComposing(false);
-+        return result;
-+    }
-+
-+    @Override
-+    public boolean commitText(CharSequence text, int newCursorPosition) {
-+        editor.setComposing(false);
-+        return super.commitText(text, newCursorPosition);
-+    }
-+}
-diff --git a/panda/src/android/POCKeyboardEditor.java b/panda/src/android/POCKeyboardEditor.java
-new file mode 100644
-index 000000000..fefffc416
---- /dev/null
-+++ b/panda/src/android/POCKeyboardEditor.java
-@@ -0,0 +1,183 @@
-+/**
-+ * PANDA 3D SOFTWARE
-+ * Copyright (c) Carnegie Mellon University.  All rights reserved.
-+ *
-+ * All use of this software is subject to the terms of the revised BSD
-+ * license.  You should have received a copy of this license along
-+ * with this source code in a file named "LICENSE."
-+ *
-+ * @file POCKeyboardEditor.java
-+ *
-+ * Proxy EditText that owns the Android soft keyboard (IME) for
-+ * Panda DirectEntry fields.  A NativeActivity surface has no focused
-+ * input view, so IMEs cannot be shown against it directly; this
-+ * visible editor bar (top of the decor frame, like the iOS build's
-+ * proxy field) holds IME focus instead.  Every committed text change
-+ * is reported to Python as a full-text snapshot; the Python bridge
-+ * (android_game_keyboard.py) diffs it against the DirectEntry and
-+ * replays synthetic keystrokes, preserving PGEntry cursor, command
-+ * and overflow semantics.  Composition (candidates/previews) is not
-+ * reported until committed.
-+ */
-+
-+package org.panda3d.android;
-+
-+import android.content.Context;
-+import android.text.Editable;
-+import android.text.InputType;
-+import android.text.TextWatcher;
-+import android.view.KeyEvent;
-+import android.view.View;
-+import android.view.inputmethod.EditorInfo;
-+import android.view.inputmethod.InputConnection;
-+import android.view.inputmethod.InputMethodManager;
-+import android.widget.EditText;
-+
-+public class POCKeyboardEditor extends EditText implements TextWatcher,
-+        OnEditorActionListener, View.OnKeyListener, View.OnFocusChangeListener {
-+    // IME event kinds shared with the Python bridge.
-+    static final int IME_EDIT = 0;
-+    static final int IME_SUBMIT = 1;
-+    static final int IME_DISMISS = 2;
-+
-+    long session = 0;
-+    boolean obscured = false;
-+    boolean syncing = false;
-+    boolean composing = false;
-+
-+    public POCKeyboardEditor(Context context) {
-+        super(context);
-+        setSingleLine(true);
-+        setHorizontallyScrolling(true);
-+        setVisibility(View.GONE);
-+        setTextColor(0xFFFFFFFF);
-+        setHintTextColor(0xFFAAAAAA);
-+        setBackgroundColor(0xCC101018);
-+        setTextSize(20);
-+        setPadding(24, 16, 24, 16);
-+        setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI
-+                | EditorInfo.IME_FLAG_NO_FULLSCREEN
-+                | EditorInfo.IME_ACTION_DONE);
-+        setInputType(InputType.TYPE_CLASS_TEXT
-+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-+        addTextChangedListener(this);
-+        setOnEditorActionListener(this);
-+        setOnKeyListener(this);
-+        setOnFocusChangeListener(this);
-+    }
-+
-+    private void applyInputType() {
-+        int type = InputType.TYPE_CLASS_TEXT
-+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
-+        if (obscured) {
-+            type |= InputType.TYPE_TEXT_VARIATION_PASSWORD;
-+        }
-+        setInputType(type);
-+    }
-+
-+    /** Called on the UI thread from POCSyncRunnable (originating in Python). */
-+    public void applySync(long newSession, String text, boolean newObscured) {
-+        if (newSession == 0) {
-+            session = 0;
-+            hideKeyboard();
-+            return;
-+        }
-+        session = newSession;
-+        if (obscured != newObscured) {
-+            obscured = newObscured;
-+            applyInputType();
-+        }
-+        syncing = true;
-+        try {
-+            if (!getText().toString().equals(text)) {
-+                setText(text);
-+            }
-+            setSelection(getText().length());
-+        } finally {
-+            syncing = false;
-+        }
-+        setVisibility(View.VISIBLE);
-+        requestFocus();
-+        InputMethodManager imm = (InputMethodManager)
-+                getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-+        if (imm != null) {
-+            imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
-+        }
-+    }
-+
-+    public void hideKeyboard() {
-+        InputMethodManager imm = (InputMethodManager)
-+                getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-+        if (imm != null) {
-+            imm.hideSoftInputFromWindow(getWindowToken(), 0);
-+        }
-+        setVisibility(View.GONE);
-+        clearFocus();
-+    }
-+
-+    void setComposing(boolean composing) {
-+        this.composing = composing;
-+        if (!composing && !syncing && session != 0) {
-+            enqueue(IME_EDIT);
-+        }
-+    }
-+
-+    private void enqueue(int kind) {
-+        PandaActivity.nativeOnImeEvent(session, kind,
-+                POCAndroidBridge.utf8(getText().toString()));
-+    }
-+
-+    @Override
-+    public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-+        return new POCKeyboardConnection(this, true);
-+    }
-+
-+    // TextWatcher: report each committed snapshot (not while composing).
-+    @Override
-+    public void beforeTextChanged(CharSequence s, int start, int count, int after) {
-+    }
-+
-+    @Override
-+    public void onTextChanged(CharSequence s, int start, int before, int count) {
-+    }
-+
-+    @Override
-+    public void afterTextChanged(Editable editable) {
-+        if (syncing || composing || session == 0) {
-+            return;
-+        }
-+        enqueue(IME_EDIT);
-+    }
-+
-+    @Override
-+    public boolean onEditorAction(View view, int actionId, KeyEvent event) {
-+        if (actionId == EditorInfo.IME_ACTION_DONE && session != 0) {
-+            enqueue(IME_SUBMIT);
-+            return true;
-+        }
-+        return false;
-+    }
-+
-+    @Override
-+    public boolean onKey(View view, int keyCode, KeyEvent event) {
-+        if (session == 0 || event.getAction() != KeyEvent.ACTION_DOWN) {
-+            return false;
-+        }
-+        if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-+            enqueue(IME_SUBMIT);
-+            return true;
-+        }
-+        if (keyCode == KeyEvent.KEYCODE_BACK) {
-+            enqueue(IME_DISMISS);
-+            return true;
-+        }
-+        return false;
-+    }
-+
-+    @Override
-+    public void onFocusChange(View view, boolean hasFocus) {
-+        // Focus loss (e.g. Python hid us) needs no event: the bridge
-+        // syncs session 0 next frame.  Dismissal via the IME back key
-+        // arrives through onKey above.
-+    }
-+}
-diff --git a/panda/src/android/POCSyncRunnable.java b/panda/src/android/POCSyncRunnable.java
-new file mode 100644
-index 000000000..2a972d960
---- /dev/null
-+++ b/panda/src/android/POCSyncRunnable.java
-@@ -0,0 +1,40 @@
-+/**
-+ * PANDA 3D SOFTWARE
-+ * Copyright (c) Carnegie Mellon University.  All rights reserved.
-+ *
-+ * All use of this software is subject to the terms of the revised BSD
-+ * license.  You should have received a copy of this license along
-+ * with this source code in a file named "LICENSE."
-+ *
-+ * @file POCSyncRunnable.java
-+ *
-+ * UI-thread runnable applying a Python->Java keyboard sync
-+ * (see PandaActivity.pocSyncKeyboard).
-+ */
-+
-+package org.panda3d.android;
-+
-+public class POCSyncRunnable implements Runnable {
-+    private final long session;
-+    private final byte[] textUtf8;
-+    private final boolean obscured;
-+
-+    public POCSyncRunnable(long session, byte[] textUtf8, boolean obscured) {
-+        this.session = session;
-+        this.textUtf8 = textUtf8;
-+        this.obscured = obscured;
-+    }
-+
-+    @Override
-+    public void run() {
-+        PandaActivity activity = PandaActivity.sActivity;
-+        if (activity == null) {
-+            return;
-+        }
-+        activity.pocEnsureKeyboardEditor();
-+        if (PandaActivity.sKeyboardEditor != null) {
-+            PandaActivity.sKeyboardEditor.applySync(
-+                    session, POCAndroidBridge.fromUtf8(textUtf8), obscured);
-+        }
-+    }
-+}
 diff --git a/panda/src/android/PandaActivity.java b/panda/src/android/PandaActivity.java
-index 6c59886be..16c69f578 100644
+index 6c59886be..fdd8f17f4 100644
 --- a/panda/src/android/PandaActivity.java
 +++ b/panda/src/android/PandaActivity.java
 @@ -18,8 +18,16 @@ import android.content.Intent;
@@ -467,7 +49,7 @@ index 6c59886be..16c69f578 100644
  import android.widget.Toast;
  import android.graphics.Bitmap;
  import android.graphics.BitmapFactory;
-@@ -204,4 +212,97 @@ public class PandaActivity extends NativeActivity {
+@@ -204,4 +212,380 @@ public class PandaActivity extends NativeActivity {
  
      private static native long nativeMmap(int fd, long off, long len);
      private static native void nativeThreadEntry(long ptr, long data);
@@ -511,7 +93,7 @@ index 6c59886be..16c69f578 100644
 +                ViewGroup.LayoutParams.WRAP_CONTENT,
 +                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
 +        params.topMargin = 24;
-+        decor.addView(editor, params);
++        ((ViewGroup) decor).addView(editor, params);
 +        sKeyboardEditor = editor;
 +    }
 +
@@ -563,6 +145,289 @@ index 6c59886be..16c69f578 100644
 +            manager.abandonAudioFocusRequest(pocAudioFocusRequest);
 +        }
 +        super.onDestroy();
++    }
++
++    /** Encode as proper UTF-8 bytes for JNI (never CESU-8, so emoji survive). */
++    static byte[] pocUtf8(String text) {
++        try {
++            return text.getBytes("UTF-8");
++        } catch (java.io.UnsupportedEncodingException e) {
++            return new byte[0];  // UTF-8 is guaranteed on Android
++        }
++    }
++
++    static String pocFromUtf8(byte[] bytes) {
++        try {
++            return new String(bytes, "UTF-8");
++        } catch (java.io.UnsupportedEncodingException e) {
++            return "";
++        }
++    }
++
++    // ---- Nested POC host-bridge classes ---------------------------------
++    // Nested (rather than separate .java files) so makepanda's
++    // single-file javac invocation always sees the whole bridge.
++
++    /** Applies a Python->Java keyboard sync on the UI thread. */
++    public static class POCSyncRunnable implements Runnable {
++        private final long session;
++        private final byte[] textUtf8;
++        private final boolean obscured;
++
++        public POCSyncRunnable(long session, byte[] textUtf8, boolean obscured) {
++            this.session = session;
++            this.textUtf8 = textUtf8;
++            this.obscured = obscured;
++        }
++
++        @Override
++        public void run() {
++            PandaActivity activity = PandaActivity.sActivity;
++            if (activity == null) {
++                return;
++            }
++            activity.pocEnsureKeyboardEditor();
++            if (PandaActivity.sKeyboardEditor != null) {
++                PandaActivity.sKeyboardEditor.applySync(
++                        session, pocFromUtf8(textUtf8), obscured);
++            }
++        }
++    }
++
++    /** Forwards audio-focus changes to native (poc-audio-focus-* events). */
++    public static class POCAudioFocusListener
++            implements AudioManager.OnAudioFocusChangeListener {
++        @Override
++        public void onAudioFocusChange(int focusChange) {
++            PandaActivity.nativeOnAudioFocus(focusChange);
++        }
++    }
++
++    /** Reports system-bar / cutout / IME insets to native as fractions. */
++    public static class POCInsetsListener
++            implements android.view.View.OnApplyWindowInsetsListener {
++        @Override
++        public android.view.WindowInsets onApplyWindowInsets(
++                android.view.View view, android.view.WindowInsets insets) {
++            android.graphics.Insets rect = insets.getInsets(
++                    android.view.WindowInsets.Type.systemBars()
++                    | android.view.WindowInsets.Type.displayCutout()
++                    | android.view.WindowInsets.Type.ime());
++            int width = view.getWidth();
++            int height = view.getHeight();
++            if (width > 0 && height > 0) {
++                PandaActivity.nativeOnInsets(
++                        rect.top / (float) height,
++                        rect.left / (float) width,
++                        rect.bottom / (float) height,
++                        rect.right / (float) width);
++            }
++            return insets;
++        }
++    }
++
++    /**
++     * Proxy EditText that owns the soft keyboard (IME) for Panda
++     * DirectEntry fields.  A NativeActivity surface has no focused
++     * input view, so IMEs cannot be shown against it directly; this
++     * visible editor bar (top of the decor frame, like the iOS
++     * build's proxy field) holds IME focus instead.  Every committed
++     * text change is reported to Python as a full-text snapshot; the
++     * Python bridge diffs it against the DirectEntry and replays
++     * synthetic keystrokes, preserving PGEntry cursor, command and
++     * overflow semantics.  Composition is not reported until
++     * committed.
++     */
++    public static class POCKeyboardEditor extends android.widget.EditText
++            implements android.text.TextWatcher,
++            android.widget.EditText.OnEditorActionListener,
++            android.view.View.OnKeyListener,
++            android.view.View.OnFocusChangeListener {
++        // IME event kinds shared with the Python bridge.
++        static final int IME_EDIT = 0;
++        static final int IME_SUBMIT = 1;
++        static final int IME_DISMISS = 2;
++
++        long session = 0;
++        boolean obscured = false;
++        boolean syncing = false;
++        boolean composing = false;
++
++        public POCKeyboardEditor(android.content.Context context) {
++            super(context);
++            setSingleLine(true);
++            setHorizontallyScrolling(true);
++            setVisibility(android.view.View.GONE);
++            setTextColor(0xFFFFFFFF);
++            setHintTextColor(0xFFAAAAAA);
++            setBackgroundColor(0xCC101018);
++            setTextSize(20);
++            setPadding(24, 16, 24, 16);
++            setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
++                    | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
++                    | android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
++            setInputType(android.text.InputType.TYPE_CLASS_TEXT
++                    | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
++            addTextChangedListener(this);
++            setOnEditorActionListener(this);
++            setOnKeyListener(this);
++            setOnFocusChangeListener(this);
++        }
++
++        private void applyInputType() {
++            int type = android.text.InputType.TYPE_CLASS_TEXT
++                    | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
++            if (obscured) {
++                type |= android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;
++            }
++            setInputType(type);
++        }
++
++        /** Called on the UI thread from POCSyncRunnable (originating in Python). */
++        public void applySync(long newSession, String text, boolean newObscured) {
++            if (newSession == 0) {
++                session = 0;
++                hideKeyboard();
++                return;
++            }
++            session = newSession;
++            if (obscured != newObscured) {
++                obscured = newObscured;
++                applyInputType();
++            }
++            syncing = true;
++            try {
++                if (!getText().toString().equals(text)) {
++                    setText(text);
++                }
++                setSelection(getText().length());
++            } finally {
++                syncing = false;
++            }
++            setVisibility(android.view.View.VISIBLE);
++            requestFocus();
++            android.view.inputmethod.InputMethodManager imm =
++                    (android.view.inputmethod.InputMethodManager)
++                    getContext().getSystemService(
++                            android.content.Context.INPUT_METHOD_SERVICE);
++            if (imm != null) {
++                imm.showSoftInput(this,
++                        android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
++            }
++        }
++
++        public void hideKeyboard() {
++            android.view.inputmethod.InputMethodManager imm =
++                    (android.view.inputmethod.InputMethodManager)
++                    getContext().getSystemService(
++                            android.content.Context.INPUT_METHOD_SERVICE);
++            if (imm != null) {
++                imm.hideSoftInputFromWindow(getWindowToken(), 0);
++            }
++            setVisibility(android.view.View.GONE);
++            clearFocus();
++        }
++
++        void setComposing(boolean composing) {
++            this.composing = composing;
++            if (!composing && !syncing && session != 0) {
++                enqueue(IME_EDIT);
++            }
++        }
++
++        private void enqueue(int kind) {
++            PandaActivity.nativeOnImeEvent(session, kind,
++                    pocUtf8(getText().toString()));
++        }
++
++        @Override
++        public android.view.inputmethod.InputConnection onCreateInputConnection(
++                android.view.inputmethod.EditorInfo outAttrs) {
++            return new POCKeyboardConnection(this, true);
++        }
++
++        // TextWatcher: report each committed snapshot (not while composing).
++        @Override
++        public void beforeTextChanged(CharSequence s, int start, int count, int after) {
++        }
++
++        @Override
++        public void onTextChanged(CharSequence s, int start, int before, int count) {
++        }
++
++        @Override
++        public void afterTextChanged(android.text.Editable editable) {
++            if (syncing || composing || session == 0) {
++                return;
++            }
++            enqueue(IME_EDIT);
++        }
++
++        @Override
++        public boolean onEditorAction(android.widget.TextView view, int actionId,
++                                      android.view.KeyEvent event) {
++            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
++                    && session != 0) {
++                enqueue(IME_SUBMIT);
++                return true;
++            }
++            return false;
++        }
++
++        @Override
++        public boolean onKey(android.view.View view, int keyCode,
++                             android.view.KeyEvent event) {
++            if (session == 0
++                    || event.getAction() != android.view.KeyEvent.ACTION_DOWN) {
++                return false;
++            }
++            if (keyCode == android.view.KeyEvent.KEYCODE_ENTER
++                    || keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER) {
++                enqueue(IME_SUBMIT);
++                return true;
++            }
++            if (keyCode == android.view.KeyEvent.KEYCODE_BACK) {
++                enqueue(IME_DISMISS);
++                return true;
++            }
++            return false;
++        }
++
++        @Override
++        public void onFocusChange(android.view.View view, boolean hasFocus) {
++            // Nothing to report: the Python bridge syncs session 0
++            // next frame when the entry loses focus.
++        }
++
++        /** InputConnection tracking composition state for the editor. */
++        public static class POCKeyboardConnection
++                extends android.view.inputmethod.BaseInputConnection {
++            private final POCKeyboardEditor editor;
++
++            public POCKeyboardConnection(POCKeyboardEditor editor, boolean fullEditor) {
++                super(editor, fullEditor);
++                this.editor = editor;
++            }
++
++            @Override
++            public boolean setComposingText(CharSequence text, int newCursorPosition) {
++                editor.setComposing(true);
++                return super.setComposingText(text, newCursorPosition);
++            }
++
++            @Override
++            public boolean finishComposingText() {
++                boolean result = super.finishComposingText();
++                editor.setComposing(false);
++                return result;
++            }
++
++            @Override
++            public boolean commitText(CharSequence text, int newCursorPosition) {
++                editor.setComposing(false);
++                return super.commitText(text, newCursorPosition);
++            }
++        }
 +    }
  }
 diff --git a/panda/src/android/android_main.cxx b/panda/src/android/android_main.cxx
