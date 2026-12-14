@@ -1,3 +1,4 @@
+import os
 import random
 import re
 from panda3d.core import *
@@ -20,6 +21,8 @@ from pirates.world import ZoneLOD
 from pirates.world import WorldGlobals
 from pirates.world import DistributedGameArea
 from pirates.world import ClientArea
+from pirates.world import IslandBench
+from pirates.world import IslandCache
 from pirates.distributed import DistributedInteractive
 from pirates.piratesgui import PiratesGuiGlobals, RadarGui
 from pirates.seapatch.Water import IslandWaterParameters
@@ -51,6 +54,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         'Bilgewater': 'island-bilgewater'}
 
     MusicDefault = 'island-general'
+    ISLAND_CACHE_FORMAT = IslandCache.ISLAND_CACHE_FORMAT
     SiegeIcon = None
     notify = directNotify.newCategory('DistributedIsland')
 
@@ -112,6 +116,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                 DistributedIsland.SiegeIcon = [logos.find('**/logo_french_flag'), logos.find('**/logo_spanish_flag')]
 
     def announceGenerate(self):
+        IslandBench.record('announceGenerateStart', island=self.name, uid=str(self.uniqueId))
         print ('announceGenerate', self, self.doId, self.name)
         DistributedGameArea.DistributedGameArea.announceGenerate(self)
         DistributedCartesianGrid.DistributedCartesianGrid.announceGenerate(self)
@@ -248,7 +253,10 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
     def loadZoneLevel(self, level):
         if level == 0:
             self.islandObjectsLoaded = True
-            self.retrieveCacheData()
+            with IslandBench.timed('retrieveCacheData', island=self.name, uid=str(self.uniqueId)):
+                self.retrieveCacheData()
+            IslandBench.record('cachePath', island=self.name, uid=str(self.uniqueId),
+                                 path=getattr(self, '_benchCachePath', 'unknown'))
             self.playAnims()
             self.loadConnectors()
             self.listenForLocationSphere()
@@ -262,11 +270,16 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
             self.setIslandWaterParameters(True)
             if base.config.GetBool('island-prepare-scene', 1) and base.win.getGsg():
-                render.prepareScene(base.win.getGsg())
+                with IslandBench.timed('prepareScene', island=self.name):
+                    render.prepareScene(base.win.getGsg())
 
             self.initBlockers(self.staticGridRoot)
             self.checkForHolidayObjects()
             self.handleEnterGameArea()
+            IslandBench.record_with_memory('loadZoneLevel0Complete', island=self.name,
+                                           uid=str(self.uniqueId),
+                                           path=getattr(self, '_benchCachePath', 'unknown'))
+            IslandBench.start_frame_sampler('post-load', island=self.name)
         elif level == 1:
             localAvatar.setInterest(self.doId, PiratesGlobals.IslandShipDeployerZone, ['ShipDeployer'])
             self.showName()
@@ -906,8 +919,8 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             self.ignore('exit' + self.locationSphereName)
 
     def buildCacheData(self):
+        _benchT0 = IslandBench.now() if IslandBench.enabled() else None
         coreCache = self.getCoreCache()
-        dependencies = self.cr.distributedDistrict.worldCreator.getFilelistByUid(self.uniqueId)
         if self.playerBarrierNP:
             self.playerBarrierNP.detachNode()
 
@@ -923,15 +936,15 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         localAvatar.detachNode()
         largeObjectsLOD = self.largeObjectsHigh.getParent()
         largeGeomCache.setData(largeObjectsLOD.node(), 0)
-        base.bamCache.store(largeGeomCache)
+        self._storeCacheRecord(largeGeomCache)
         objectsHighParent = self.largeObjectsHigh.getParent()
         self.largeObjectsHigh.detachNode()
         objectsLowParent = self.largeObjectsLow.getParent()
         self.largeObjectsLow.detachNode()
         gridGeomCache.setData(self.staticGridRoot.node(), 0)
-        base.bamCache.store(gridGeomCache)
+        self._storeCacheRecord(gridGeomCache)
         animCache.setData(self.animNode.node(), 0)
-        base.bamCache.store(animCache)
+        self._storeCacheRecord(animCache)
         allDetailsParent = self.allDetails.getParent()
         self.allDetails.detachNode()
         for sphere in self.zoneSphere:
@@ -950,8 +963,28 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         if not shipDeployer.isEmpty():
             shipDeployer.detachNode()
 
+        # Dynamic lights are Python objects (flicker intervals, turnOn/Off);
+        # keep them out of the BAM snapshot and recreate them on restore.
+        detachedLights = []
+        for lightNP in self.findAllMatches('**/+PolylightNode'):
+            detachedLights.append((lightNP, lightNP.getParent()))
+            lightNP.detachNode()
+
         coreCache.setData(self.node(), 0)
-        base.bamCache.store(coreCache)
+        self._storeCacheRecord(coreCache)
+        for lightNP, lightParent in detachedLights:
+            if lightParent and not lightParent.isEmpty():
+                lightNP.reparentTo(lightParent)
+            else:
+                lightNP.reparentTo(self)
+
+        if self._memoryCacheEnabled():
+            self._retainMemorySnapshot({
+                'core': self.node(),
+                'grid': self.staticGridRoot.node(),
+                'large': largeObjectsLOD.node(),
+                'anims': self.animNode.node(),
+                })
         if not shipDeployer.isEmpty():
             shipDeployer.reparentTo(self)
 
@@ -973,6 +1006,9 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         localAvatar.reparentTo(avatarParent)
         if self.playerBarrierNP:
             self.playerBarrierNP.reparentTo(self)
+        if _benchT0 is not None:
+            IslandBench.record('buildCacheData', island=self.name, uid=str(self.uniqueId),
+                                 seconds=round(IslandBench.now() - _benchT0, 4))
 
     def buildIslandTerrain(self):
         islandGeomCache = self.getIslandCache()
@@ -983,65 +1019,222 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                 flat.removeNode()
 
             islandGeomCache.setData(self.geom.node(), 0)
-            base.bamCache.store(islandGeomCache)
+            self._storeCacheRecord(islandGeomCache)
+            if self._memoryCacheEnabled():
+                self._retainMemorySnapshot({'island': self.geom.node()})
         else:
             self.geom = NodePath('bad island')
             self.notify.warning('Island %s,%s terrain failed to load!' % (self.doId, self.name))
 
     def retrieveIslandTerrain(self):
+        _benchT0 = IslandBench.now() if IslandBench.enabled() else None
         islandGeomCache = self.getIslandCache()
-        if not islandGeomCache.hasData() or not base.config.GetBool('want-disk-cache', 0):
+        restored = False
+        if self._memoryCacheEnabled():
+            snapshot = self._getMemoryCache().get(self._memorySnapshotKey())
+            if snapshot and IslandCache.TERRAIN_COMPONENT in snapshot:
+                try:
+                    self.geom = NodePath(snapshot[IslandCache.TERRAIN_COMPONENT].copySubgraph())
+                    restored = True
+                    self._benchTerrainPath = 'memory-cache'
+                except Exception as err:
+                    self.notify.warning('Island terrain memory-cache restore failed (%s); rebuilding' % err)
+
+        if not restored and self._islandCacheEnabled() and islandGeomCache.hasData():
+            try:
+                data = islandGeomCache.getData()
+                if data is not None:
+                    master = data.copySubgraph()
+                    if self._memoryCacheEnabled():
+                        self._getMemoryCache().put(self._memorySnapshotKey(),
+                                                    {'island': master})
+                    self.geom = NodePath(master.copySubgraph())
+                    restored = True
+                    self._benchTerrainPath = 'disk-cache'
+            except Exception as err:
+                self.notify.warning('Island terrain cache restore failed (%s); rebuilding' % err)
+
+        if not restored:
+            self._benchTerrainPath = 'build'
             self.buildIslandTerrain()
-        else:
-            data = islandGeomCache.getData()
-            newData = data.copySubgraph()
-            self.geom = NodePath(newData)
         self.geom.reparentTo(self)
+        if _benchT0 is not None:
+            IslandBench.record('retrieveIslandTerrain', island=self.name, uid=str(self.uniqueId),
+                                 path=getattr(self, '_benchTerrainPath', 'unknown'),
+                                 seconds=round(IslandBench.now() - _benchT0, 4))
 
     @report(types=['frameCount', 'args'], dConfigParam=['want-island-report'])
     def retrieveCacheData(self):
-        coreCache = self.getCoreCache()
-        if not coreCache.hasData() or not base.config.GetBool('want-disk-cache', 0):
-            self.buildCacheData()
-        else:
-            gridGeomCache = self.getGridCache()
-            largeGeomCache = self.getLargeObjectsCache()
-            animCache = self.getAnimCache()
-            if gridGeomCache.hasData() and largeGeomCache.hasData() and animCache.hasData():
-                data = coreCache.getData()
-                newData = data.copySubgraph()
-                self.collisions.removeNode()
-                self.node().stealChildren(newData)
-                self.node().copyTags(newData)
-                self.collisions = self.find('collisions')
-                data = gridGeomCache.getData()
-                newData = data.copySubgraph()
-                self.staticGridRoot.node().stealChildren(newData)
-                self.staticGridRoot.node().copyTags(newData)
-                self.staticGridRoot.setClipPlane(base.farCull)
-                data = largeGeomCache.getData()
-                newData = data.copySubgraph()
-                largeObjects = NodePath(newData)
-                largeObjects.reparentTo(self.allDetails)
-                self.largeObjectsHigh.node().stealChildren(newData.getChild(0))
-                self.largeObjectsHigh.node().copyTags(newData)
-                self.largeObjectsLow.node().stealChildren(newData.getChild(1))
-                self.largeObjectsLow.node().copyTags(newData)
-                for np in self.largeObjectsHigh.findAllMatches('**/+LODNode'):
-                    np.setClipPlane(base.farCull)
+        restored = False
+        if self._memoryCacheEnabled():
+            snapshot = self._getMemoryCache().get(self._memorySnapshotKey())
+            if snapshot and all(c in snapshot for c in IslandCache.COMPONENTS):
+                try:
+                    prepared = {
+                        c: snapshot[c].copySubgraph() for c in IslandCache.COMPONENTS
+                        }
+                    self._applyPreparedSnapshot(prepared)
+                    self._benchCachePath = 'memory-cache'
+                    restored = True
+                    IslandBench.record('memoryCacheHit', island=self.name, uid=str(self.uniqueId))
+                except Exception as err:
+                    self.notify.warning('Island memory-cache restore failed (%s); trying disk cache' % err)
+                    self._benchCachePath = 'build-corrupt-memory-cache'
+                    try:
+                        self.cleanupIslandData()
+                    except Exception:
+                        pass
 
-                data = animCache.getData()
-                newData = data.copySubgraph()
-                self.animNode.node().stealChildren(newData)
-                self.animNode.node().copyTags(newData)
+        if not restored and not self._islandCacheEnabled():
+            self._benchCachePath = 'build-no-cache'
+        elif not restored:
+            records = self._validCacheSnapshot()
+            if records is None:
+                if getattr(self, '_benchCachePath', None) != 'build-corrupt-memory-cache':
+                    self._benchCachePath = 'build-stale-or-missing-cache'
             else:
-                self.buildCacheData()
+                try:
+                    prepared = self._prepareFromRecords(records)
+                    self._retainPreparedToMemory(prepared)
+                    self._applyPreparedSnapshot(prepared)
+                    self._benchCachePath = 'disk-cache'
+                    restored = True
+                except Exception as err:
+                    self.notify.warning('Island cache restore failed (%s); rebuilding' % err)
+                    self._benchCachePath = 'build-corrupt-cache'
+                    try:
+                        self.cleanupIslandData()
+                    except Exception:
+                        pass
+
+        if not restored:
+            self.buildCacheData()
         holidayObjects = self.findAllMatches('**/=Holiday;+s')
         if holidayObjects.getNumPaths():
             self.accept('HolidayStarted', self.unstashHolidayObjects)
             self.accept('HolidayEnded', self.stashHolidayObjects)
 
         holidayObjects.stash()
+
+    def _validCacheSnapshot(self):
+        # All components must be present and fresh (Panda's hasData()
+        # also checks registered dependent-file timestamps). A partial
+        # snapshot is never mixed with freshly built components.
+        records = {
+            'core': self.getCoreCache(),
+            'grid': self.getGridCache(),
+            'large': self.getLargeObjectsCache(),
+            'anims': self.getAnimCache(),
+            }
+        for record in records.values():
+            if not record.hasData():
+                return None
+        return records
+
+    def _prepareFromRecords(self, records):
+        prepared = {}
+        for component, record in records.items():
+            data = record.getData()
+            if data is None:
+                raise ValueError('missing cache data for %s' % component)
+            prepared[component] = data.copySubgraph()
+        return prepared
+
+    def _restoreCacheSnapshot(self, records):
+        # Prepare every component before mutating the live graph, so a
+        # corrupt entry cannot leave a half-restored island behind.
+        self._applyPreparedSnapshot(self._prepareFromRecords(records))
+
+    def _retainPreparedToMemory(self, prepared):
+        if not self._memoryCacheEnabled():
+            return
+        snapshot = {
+            component: node.copySubgraph()
+            for component, node in prepared.items()
+            }
+        evicted = self._getMemoryCache().put(self._memorySnapshotKey(), snapshot)
+        IslandBench.record('memoryCachePut', island=self.name, uid=str(self.uniqueId),
+                             entries=len(self._getMemoryCache()))
+        for evictedKey in evicted:
+            self._onMemoryCacheEvict(evictedKey)
+
+    def _applyPreparedSnapshot(self, prepared):
+        newData = prepared['core']
+        self.collisions.removeNode()
+        self.node().stealChildren(newData)
+        self.node().copyTags(newData)
+        self.collisions = self.find('collisions')
+        newData = prepared['grid']
+        self.staticGridRoot.node().stealChildren(newData)
+        self.staticGridRoot.node().copyTags(newData)
+        self.staticGridRoot.setClipPlane(base.farCull)
+        newData = prepared['large']
+        largeObjects = NodePath(newData)
+        largeObjects.reparentTo(self.allDetails)
+        self.largeObjectsHigh.node().stealChildren(newData.getChild(0))
+        self.largeObjectsHigh.node().copyTags(newData)
+        self.largeObjectsLow.node().stealChildren(newData.getChild(1))
+        self.largeObjectsLow.node().copyTags(newData)
+        for np in self.largeObjectsHigh.findAllMatches('**/+LODNode'):
+            np.setClipPlane(base.farCull)
+
+        newData = prepared['anims']
+        self.animNode.node().stealChildren(newData)
+        self.animNode.node().copyTags(newData)
+        self._registerRestoredMetadata()
+
+    def _registerRestoredMetadata(self):
+        # The dynamic build pass registers Python-side state that BAM
+        # cannot store: uid->node mappings, location-sphere info, event
+        # sphere listeners, SFX playback and dynamic lights. Recreate
+        # those registrations from world data / restored tags without
+        # loading any models. (Dynamic-light nodes were excluded from
+        # the snapshot at store time and are recreated here for real.)
+        tagged = self.findAllMatches('**/=uid')
+        for np in tagged:
+            uid = np.getTag('uid')
+            if uid:
+                base.cr.uidMgr.uid2obj[uid] = np
+        IslandBench.record('restoreMetadataUidTags', island=self.name, uid=str(self.uniqueId),
+                             count=tagged.getNumPaths())
+        worldCreator = self.cr.distributedDistrict.worldCreator
+        objectInfo = worldCreator.getObjectDataByUid(self.uniqueId)
+        if not objectInfo:
+            return
+        objectDicts = []
+        if objectInfo.get('Objects'):
+            objectDicts.append(objectInfo['Objects'])
+        for currFile in objectInfo.get('AdditionalData', []) or []:
+            fileData = worldCreator.fileDicts.get(currFile + '.py')
+            if fileData:
+                altParentUid = list(fileData['Objects'].keys())[0]
+                addObjDict = fileData['Objects'][altParentUid].get('Objects')
+                if addObjDict:
+                    objectDicts.append(addObjDict)
+        for objects in objectDicts:
+            self._registerMetadataObjects(objects)
+
+    def _registerMetadataObjects(self, objects):
+        worldCreator = self.cr.distributedDistrict.worldCreator
+        for uid, data in objects.items():
+            if not isinstance(data, dict):
+                continue
+            objType = data.get('Type')
+            try:
+                if objType == 'Location Sphere':
+                    self.addLocationSphere(uid, data['Pos'], data['Scale'][0], data.get('Area Name', ''))
+                elif objType == 'Event Sphere':
+                    worldCreator.addEventSphere(data, self)
+                elif objType == 'SFX Node':
+                    self.loadSFXNode(data, self, uid)
+                elif objType == 'Light - Dynamic':
+                    light = worldCreator.createDynamicLight(data, self)
+                    if light:
+                        base.cr.uidMgr.uid2obj[uid] = light
+                        self.addLight(light)
+                        OTPRender.renderReflection(False, light, 'p_light', None)
+            except Exception as err:
+                self.notify.warning('Cache restore metadata %s (%s) failed: %s' % (uid, objType, err))
 
     def checkCacheValidity(self):
         if base.launcher.isDownloadComplete():
@@ -1064,20 +1257,115 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         self.geom.removeNode()
         self.geom = None
 
+    _memoryCache = None
+
+    def _getMemoryCache(self):
+        if DistributedIsland._memoryCache is None:
+            capacity = base.config.GetInt('island-memory-cache-size', 2)
+            DistributedIsland._memoryCache = IslandCache.IslandMemoryCache(capacity)
+        return DistributedIsland._memoryCache
+
+    def _memoryCacheEnabled(self):
+        return self._getMemoryCache().capacity > 0
+
+    def _memorySnapshotKey(self):
+        return (str(self.uniqueId), self._cacheSettingsSuffix())
+
+    def _retainMemorySnapshot(self, sourceNodes):
+        cache = self._getMemoryCache()
+        if cache.capacity <= 0:
+            return
+        snapshot = {
+            component: node.copySubgraph()
+            for component, node in sourceNodes.items()
+            }
+        if 'core' in snapshot:
+            # Match the disk snapshot: dynamic lights are recreated on
+            # restore, never shared from a retained master.
+            coreNP = NodePath(snapshot['core'])
+            for lightNP in coreNP.findAllMatches('**/+PolylightNode'):
+                lightNP.removeNode()
+        evicted = cache.put(self._memorySnapshotKey(), snapshot)
+        IslandBench.record('memoryCachePut', island=self.name, uid=str(self.uniqueId), entries=len(cache))
+        for evictedKey in evicted:
+            self._onMemoryCacheEvict(evictedKey)
+
+    def _onMemoryCacheEvict(self, evictedKey):
+        IslandBench.record_with_memory('memoryCacheEvict', evictedUid=str(evictedKey[0]),
+                                       entries=len(self._getMemoryCache()))
+        # Coordinate pool cleanup with eviction: references held by the
+        # live scene and by surviving snapshots keep their assets alive;
+        # only the evicted snapshot's unique assets become collectable.
+        if base.config.GetBool('want-model-texture-cleanup', 1):
+            ModelPool.garbageCollect()
+            TexturePool.garbageCollect()
+
+    def _islandCacheEnabled(self):
+        return base.config.GetBool('want-disk-cache', 0)
+
+    def _cacheSettingsSuffix(self):
+        # Every input that changes the baked graph must change the key:
+        # cache format, server/resource version, grid detail (LOD column
+        # removal is baked in) and terrain detail (low-end part set).
+        terrainDetail = 0
+        try:
+            terrainDetail = int(base.options.terrain_detail_level)
+        except Exception:
+            pass
+        serverVersion = 'noversion'
+        try:
+            serverVersion = base.launcher.ServerVersion
+        except Exception:
+            pass
+        return IslandCache.settings_suffix(serverVersion, base.gridDetail, terrainDetail)
+
+    def _cacheRecord(self, component):
+        key = IslandCache.record_key(self.name, self.uniqueId, component, self._cacheSettingsSuffix())
+        return base.bamCache.lookup(Filename(key), '')
+
+    def _storeCacheRecord(self, record):
+        # No writes at all when caching is disabled (the old code stored
+        # unconditionally and threw the result away behind the read gate).
+        if not self._islandCacheEnabled():
+            return
+        self._registerCacheDependencies(record)
+        base.bamCache.store(record)
+
+    def _registerCacheDependencies(self, record):
+        # Register every asset/world-data file the cached graph was built
+        # from, as absolute paths: Panda only invalidates a record when a
+        # dependent's timestamp is newer, and unresolved (relative or
+        # missing) dependents silently never invalidate.
+        dependencies = set()
+        worldCreator = self.cr.distributedDistrict.worldCreator
+        try:
+            dependencies.update(worldCreator.getFilelistByUid(self.uniqueId))
+        except Exception:
+            pass
+        for fileName, fileData in getattr(worldCreator, 'fileDicts', {}).items():
+            try:
+                if self.uniqueId in fileData.get('ObjectIds', {}):
+                    dependencies.add(fileName)
+            except Exception:
+                pass
+        dependencies.update(IslandCache.terrain_dependencies(getattr(self, 'modelPath', None)))
+        registered = IslandCache.register_dependencies(record, dependencies)
+        IslandBench.record('cacheDependencies', island=self.name, uid=str(self.uniqueId), count=registered)
+
     def getCoreCache(self):
-        return base.bamCache.lookup(Filename('/%s_%s_core_%s_%s' % (self.name, self.uniqueId, base.launcher.ServerVersion, base.gridDetail)), '')
+        return self._cacheRecord('core')
 
     def getGridCache(self):
-        return base.bamCache.lookup(Filename('/%s_%s_grid_%s' % (self.name, self.uniqueId, base.gridDetail)), '')
+        return self._cacheRecord('grid')
 
     def getAnimCache(self):
-        return base.bamCache.lookup(Filename('/%s_%s_anims_%s' % (self.name, self.uniqueId, base.gridDetail)), '')
+        return self._cacheRecord('anims')
 
     def getLargeObjectsCache(self):
-        return base.bamCache.lookup(Filename('/%s_large_%s' % (self.name, base.gridDetail)), '')
+        return self._cacheRecord('large')
 
     def getIslandCache(self):
-        return base.bamCache.lookup(Filename('/%s_%s_island_%s_%s' % (self.name, self.uniqueId, base.launcher.ServerVersion, base.gridDetail)), '')
+        return self._cacheRecord('island')
 
     def getSiegeTeam(self):
         return base.cr.distributedDistrict.worldCreator.getPvpIslandTeam(self.uniqueId)
