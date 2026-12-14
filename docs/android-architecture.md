@@ -147,3 +147,90 @@ available resource set and are tolerated via dummy geometry. Physical
 device verification, sailing/combat progression beyond Port Royal
 arrival, background/resume, and network-reconnect behaviour remain to
 be tested on hardware.
+
+## Phase 3 hardening and native integration (2026-12-14)
+
+Packaging findings from independent review, all verified in source and
+fixed: `build-openssl.sh` path in `build-engine.sh`; same-file wheel
+copy in `build-game.sh`; stock/patched/pure wheel caches separated
+(`wheels/stock`, `wheels/patched`, `wheels/pure`); hardcoded
+extraction marker replaced by a manifest content_id (per-file
+size+SHA-256 — size alone misses same-size changes such as
+`skip-tutorial #t`→`#f`, caught by test) with atomic per-file writes
+and a verified state file; APK upgrades refresh resources, dclass,
+config defaults and the CA bundle while preserving `personal.prc`
+(verified on device across a Phase 2 → Phase 3 `install -r` and a
+clean install); OpenSSL 1.1.1m replaced with pinned 3.5.10 LTS
+(libraries + headers, built per ABI — the thirdparty tarball ships
+wrong-arch objects); runtime deps pinned and hash-verified
+(`requirements-game.lock`, pure wheels only, resolved offline);
+patchelf/thirdparty/OpenSSL downloads SHA-256 verified; final
+emulated-mouse coordinates corrected immediately before normal
+primary-touch release; missing-model tolerance gated to flagged
+Android dev builds (desktop/iOS raise as before). New host tests:
+touch rapid-tap/pointer-reuse/duplicate-begin/cancel-after-end/
+drag-off cases, boot extraction upgrade + crash-repair + CA refresh,
+packaging transforms + manifest agreement, keyboard bridge, and the
+frozen-dev chat-privilege gate. Full suite: 1710 tests, failures only
+in the two pre-existing cross-module-pollution files (both pass in
+isolation, same as the Phase 2 baseline).
+
+Rendering defects were engine patch bugs, not SwiftShader quirks:
+`uchar_l_to_rgba` wrote alpha=1 (luminance textures ~transparent →
+gray terrain), `F_rgba` internal format was unsized `GL_RGBA`
+(rejected by ES2 texStorage → incomplete, opaque black foliage/GUI),
+and `F_sluminance{,_alpha}` internal formats mismatched their RGBA
+external format. Compressed-texture and sRGB hypotheses were
+investigated and refuted for this asset set (no DXT data exists; the
+emulator has no EXT_sRGB). Port Royal pixel stats (1280×720):
+pure-black 22.2% → 2.1%, bright-gray 41.3% → 32.9% (remaining gray is
+legitimate light stone; viewpoints differ slightly). Residual:
+some large single-quad surfaces still show black/clear-color facets
+(sea-chest panel background, jail floor) — under investigation, not
+asset substitution.
+
+Native integration added: proxy-IME soft keyboard (Gboard verified
+visible and focused; committed-text snapshots replayed into
+DirectEntry as synthetic keystrokes), WindowInsets fractions
+(system bars + cutout + IME) feeding `SafeArea` live, `adjustNothing`
+soft-input mode, OpenAL audio (plugins pre-loaded from
+`PandaActivity` static init so Panda's plain-soname dlopen resolves;
+`valid=True` on the emulator without `-no-audio`), audio-focus and
+app pause/resume bridged to `disableAllAudio()/enableAllAudio()`
+(verified via Home → resume), and verified TLS: `verify-ssl=VS_normal`
+logged every boot, bundled CA loaded into both requests and Panda
+HTTPClient (the latter does not honor `SSL_CERT_FILE` on Android).
+Loopback fixture probes: trusted-CA HTTPS succeeds via requests
+(HTTP 200); untrusted-CA is rejected by both paths
+(`CERTIFICATE_VERIFY_FAILED` / `SCSslInvalidServerCertificate`).
+HTTPClient additionally rejects IP-literal hosts
+(`SCSslUnexpectedServer`) — chain validation is correct; hostname
+form needs a DNS name to pass Panda's check.
+
+Gameplay beyond arrival (emulator, isolated dev server): touch
+movement/camera, DRAW + sword ATTACK ("Hack" skill fired, including
+after moving), sea-chest/inventory/weapons page opening. Not
+completed this phase: full tutorial completion from "Catch A Ship"
+(checkpoint re-entry cabin-door trigger not achieved via adb touch
+navigation in bounded attempts; the fresh-avatar jail → Bo Beck path
+was verified in Phase 2), ship boarding/sailing/cannon combat,
+pistol equip/shoot, enemy kill progression, interiors beyond spawn,
+world-map teleport, and chat text round-trip through the IME
+(keyboard shows and the editor focuses; adb-injected text into the
+proxy editor did not verifiably land in PGEntry — typed chat itself
+now opens thanks to the frozen-dev chat-privilege fix, and magic
+words therefore remain unavailable until the IME text path is
+confirmed on hardware). Ship/combat progression that needs magic
+words is blocked on that same IME text path.
+
+Measurements (x86_64 emulator, SwiftShader, 1280×720): cold start to
+first frame 2.7 s; asset verification 0.2 s incremental / 2.0 s full
+extraction on clean install; Port Royal presenting at ~64 ms/frame
+(~15–16 FPS, software rasterizer — not representative of Adreno);
+PSS ≈ 1.52 GiB (SwiftShader-inflated); extracted files ≈ 339 MB;
+APK ≈ 338–340 MB; game build ≈ 95–105 s per ABI. Physical Galaxy
+S24 Ultra verification still outstanding — the ARM64 APK is signed
+and build/strings-verified only. LAN dev-server method for hardware:
+bind staged Astron ClientAgent to `0.0.0.0:6667`, build with
+`--server <host LAN IP>`, install, log in with the baked developer
+username (see `android/README.md`).
