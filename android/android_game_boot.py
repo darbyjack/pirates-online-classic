@@ -258,7 +258,8 @@ def _import_keyboard_module():
     ctypes to import; the values are never used for path decisions.
     """
     try:
-        import _sysconfigdata__x86_64_linux_gnu as _scd
+        import importlib
+        _scd = importlib.import_module('_sysconfigdata__linux_x86_64-linux-gnu')
     except Exception:
         _scd = None
     if _scd is not None:

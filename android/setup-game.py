@@ -54,7 +54,7 @@ setup(
                 # ctypes (IME bridge) imports sysconfig, which looks up
                 # _sysconfigdata__android_* on device; boot aliases the
                 # host module under those names (see android_game_boot).
-                '_sysconfigdata__x86_64_linux_gnu',
+                '_sysconfigdata__linux_x86_64-linux-gnu',
             ] + DC_MODULES},
             'include_patterns': [
                 str(ROOT / 'resources' / '**'),
