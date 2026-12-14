@@ -16,6 +16,7 @@ Usage: prepare_game.py WORK_DIR RESOURCES_DIR SERVER_HOST [USERNAME]
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -25,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 
 
-def transform_general(text):
+def transform_general(text, skip_tutorial=True):
     # GLES2 renderer (pandagl does not exist on Android), landscape
     # fullscreen, verified TLS, no Discord rich presence on mobile.
     text = re.sub(r"(?m)^load-display[ \t]+pandagl[ \t]*$",
@@ -36,11 +37,14 @@ def transform_general(text):
     text = re.sub(r"(?m)^fullscreen[ \t]+#f[ \t]*$", "fullscreen #t", text)
     # Development builds spawn new avatars directly in the world (Port
     # Royal) instead of forcing the tutorial island; the tutorial itself
-    # is unchanged and reachable with the stock config.
-    text = re.sub(r"(?m)^skip-tutorial[ \t]+#f[ \t]*$",
-                  "skip-tutorial #t", text)
-    text = re.sub(r"(?m)^force-tutorial[ \t]+#t[ \t]*$",
-                  "force-tutorial #f", text)
+    # is unchanged and reachable with the stock config.  build-game.sh
+    # --tutorial (POC_KEEP_TUTORIAL=1) keeps the stock behavior for
+    # end-to-end tutorial validation.
+    if skip_tutorial:
+        text = re.sub(r"(?m)^skip-tutorial[ \t]+#f[ \t]*$",
+                      "skip-tutorial #t", text)
+        text = re.sub(r"(?m)^force-tutorial[ \t]+#t[ \t]*$",
+                      "force-tutorial #f", text)
     # The Android surface supplies the real size; keep a sane hint anyway.
     if not re.search(r"(?m)^win-size[ \t]", text):
         text += "\nwin-size 1280 720\n"
@@ -52,15 +56,16 @@ def transform_general(text):
     return text
 
 
-def transform_dev(text):
+def transform_dev(text, skip_tutorial=True):
     # Developer config for the isolated server: dev access enables magic
     # words on the developer account; production settings stay untouched.
     # dev.prc loads after general.prc, so tutorial skipping must be set
     # here as well or it would be overridden back.
-    text = re.sub(r"(?m)^skip-tutorial[ \t]+#f[ \t]*$",
-                  "skip-tutorial #t", text)
-    text = re.sub(r"(?m)^force-tutorial[ \t]+#t[ \t]*$",
-                  "force-tutorial #f", text)
+    if skip_tutorial:
+        text = re.sub(r"(?m)^skip-tutorial[ \t]+#f[ \t]*$",
+                      "skip-tutorial #t", text)
+        text = re.sub(r"(?m)^force-tutorial[ \t]+#t[ \t]*$",
+                      "force-tutorial #f", text)
     text = re.sub(r"(?m)^want-dev[ \t]+#f[ \t]*$", "want-dev #t", text)
     text = re.sub(r"(?m)^want-dev-access[ \t]+#f[ \t]*$",
                   "want-dev-access #t", text)
@@ -155,10 +160,13 @@ def stage(work, resources, server, username):
     # Configuration shipped as assets, transformed for Android + dev server.
     config = stage_dir / "config"
     config.mkdir()
+    skip_tutorial = os.environ.get("POC_KEEP_TUTORIAL") != "1"
     (config / "general.prc").write_text(
-        transform_general((REPO / "config/general.prc").read_text()))
+        transform_general((REPO / "config/general.prc").read_text(),
+                          skip_tutorial=skip_tutorial))
     (config / "dev.prc").write_text(
-        transform_dev((REPO / "config/dev.prc").read_text()))
+        transform_dev((REPO / "config/dev.prc").read_text(),
+                      skip_tutorial=skip_tutorial))
     (config / "performance.prc").write_text(
         (REPO / "config/performance.prc").read_text())
     (config / "android_client.json").write_text(json.dumps(

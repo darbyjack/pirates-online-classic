@@ -3,8 +3,10 @@
 #
 # Usage:
 #   android/build-game.sh --abi arm64-v8a|x86_64
-#                         [--server HOST] [--resources DIR]
+#                         [--server HOST] [--resources DIR] [--tutorial]
 #                         [--panda-wheel FILE]   (patched wheel; default: stock rdb.name wheel for the ABI)
+#   --tutorial          keep stock tutorial flow (default dev builds
+#                       spawn new avatars directly in Port Royal)
 #
 # Defaults: server 10.0.2.2 (Android emulator -> host loopback dev server),
 # resources: $POC_RESOURCES or /home/glare/dev/pirates-og/poc-resources.
@@ -27,6 +29,7 @@ while [[ $# -gt 0 ]]; do
         --server) SERVER="$2"; shift 2 ;;
         --resources) RESOURCES="$2"; shift 2 ;;
         --panda-wheel) PANDA_WHEEL="$2"; shift 2 ;;
+        --tutorial) export POC_KEEP_TUTORIAL=1; shift ;;
         *) echo "Unknown argument: $1" >&2; exit 2 ;;
     esac
 done
