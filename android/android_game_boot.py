@@ -631,10 +631,9 @@ notify-level-audio info
                 deadline = time.time() + 10
                 while time.time() < deadline and not chan.isDownloadComplete():
                     time.sleep(0.1)
-                data = chan.downloadToRam()
                 log('TLS probe HTTPClient %s -> status=%s bytes=%d'
                     % (probe_url, chan.getStatusCode(),
-                       len(data) if data else 0))
+                       chan.getBytesDownloaded()))
             except Exception as exc:
                 log('TLS probe HTTPClient %s -> REJECTED %r'
                     % (probe_url, exc))
