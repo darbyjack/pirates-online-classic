@@ -480,6 +480,12 @@ notify-level-audio info
     except Exception:
         traceback.print_exc()
 
+    # NOTE: the OpenAL/ffmpeg plugins are pre-loaded by PandaActivity's
+    # static initializer (patched engine): Panda's DsoLoader dlopens
+    # them by plain soname, which cannot search the app library
+    # directory on Android (extractNativeLibs=false) and otherwise
+    # silently falls back to the null audio manager.
+
     # Verified TLS is a hard requirement (never disabled): record the
     # HTTPClient verification mode in the boot log on every launch.
     try:
