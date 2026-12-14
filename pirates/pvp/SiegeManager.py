@@ -14,6 +14,7 @@ class SiegeManager(DistributedObject, SiegeManagerBase):
 
     def generate(self):
         self._announcerInterest = None
+        self._scoreboardInterest = None
         self._siegeTeam = 0
         self._siegeTeamUpdater = FunctionCall(self._setSiegeTeam, localAvatar._siegeTeamSV)
         DistributedObject.generate(self)
@@ -24,6 +25,7 @@ class SiegeManager(DistributedObject, SiegeManagerBase):
         self._siegeTeamUpdater.destroy()
         del self._siegeTeamUpdater
         self._removeAnnouncerInterest()
+        self._removeScoreboardInterest()
         del self._pvpTeamJoinable
         # the district may already be gone when we're deleted on logout...
         district = base.cr.distributedDistrict
@@ -95,11 +97,22 @@ class SiegeManager(DistributedObject, SiegeManagerBase):
             self.removeInterest(self._announcerInterest)
             self._announcerInterest = None
 
+    def _addScoreboardInterest(self):
+        if not self._scoreboardInterest:
+            self._scoreboardInterest = self.addInterest(556, 'siegeScoreboard')
+
+    def _removeScoreboardInterest(self):
+        if self._scoreboardInterest:
+            self.removeInterest(self._scoreboardInterest)
+            self._scoreboardInterest = None
+
     def _setSiegeTeam(self, siegeTeam):
         if siegeTeam and not self._siegeTeam:
             self._addAnnouncerInterest()
+            self._addScoreboardInterest()
         elif not siegeTeam and self._siegeTeam:
             self._removeAnnouncerInterest()
+            self._removeScoreboardInterest()
         
         self._siegeTeam = siegeTeam
 

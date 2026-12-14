@@ -45,6 +45,9 @@ class Scoreboard(DistributedObject):
         self._teams[id] = team
         self._types[id] = type
         for (stat, value) in stats:
+            if stat not in self._stats:
+                self._stats[stat] = {}
+
             self._stats[stat][id] = value
 
     def setScore(self, id, score):
@@ -55,6 +58,9 @@ class Scoreboard(DistributedObject):
         return self._scores[id]
     
     def setStat(self, id, stat, value):
+        if stat not in self._stats:
+            self._stats[stat] = {}
+
         self._stats[stat][id] = value
         messenger.send(self.taskName('scoreChanged'))
     
@@ -66,8 +72,8 @@ class Scoreboard(DistributedObject):
         self._names = {}
         self._teams = {}
         self._types = {}
-        for (stat, dict) in self._stats.items():
-            dict = {}
+        for stat in list(self._stats.keys()):
+            self._stats[stat] = {}
 
     def setScores(self, scores):
         self.resetScores()

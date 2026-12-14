@@ -9,6 +9,7 @@ from otp.chat import ChatFilter
 from pirates.battle import WeaponGlobals
 from pirates.pvp.SiegeManagerBase import SiegeManagerBase
 from pirates.pvp.SiegeAnnouncerAI import SiegeAnnouncerAI
+from pirates.pvp.ScoreboardAI import ScoreboardAI
 from pirates.pvp import PVPGlobals
 from pirates.piratesbase import PiratesGlobals
 from pirates.uberdog.UberDogGlobals import InventoryType
@@ -20,6 +21,7 @@ class SiegeManagerAI(DistributedObjectAI, SiegeManagerBase):
     # the client opens interest on this zone under the siege manager
     # once the local avatar joins a siege team (see SiegeManager._addAnnouncerInterest)
     ANNOUNCER_ZONE = 555
+    SCOREBOARD_ZONE = 556
 
     # siege team ids, these match PVPGlobals.siegeTeamNames
     TEAM_FRENCH = 1
@@ -55,6 +57,7 @@ class SiegeManagerAI(DistributedObjectAI, SiegeManagerBase):
         self._regenElapsed = 0.0
 
         self.announcer = None
+        self.scoreboard = None
 
         self._useIslandRegen = PVPGlobals.WantIslandRegen.getValue()
         self._useRepairSpots = PVPGlobals.WantShipRepairSpots.getValue()
@@ -69,6 +72,12 @@ class SiegeManagerAI(DistributedObjectAI, SiegeManagerBase):
 
         self.announcer = SiegeAnnouncerAI(self.air)
         self.announcer.generateWithRequiredAndId(self.air.allocateChannel(), self.doId, self.ANNOUNCER_ZONE)
+
+        # the client opens interest on this zone under the siege manager
+        # once the local avatar joins a siege team (see SiegeManager._addScoreboardInterest)...
+        self.scoreboard = ScoreboardAI(self.air)
+        self.scoreboard.setStats([PVPGlobals.KILLS, PVPGlobals.DEATHS])
+        self.scoreboard.generateWithRequiredAndId(self.air.allocateChannel(), self.doId, self.SCOREBOARD_ZONE)
 
         # the siege settings are state var settings that can be changed live
         # by the settings manager, make sure we keep the clients up to date...
@@ -109,6 +118,10 @@ class SiegeManagerAI(DistributedObjectAI, SiegeManagerBase):
         if self.announcer:
             self.announcer.requestDelete()
             self.announcer = None
+
+        if self.scoreboard:
+            self.scoreboard.requestDelete()
+            self.scoreboard = None
 
         DistributedObjectAI.delete(self)
 
@@ -296,6 +309,9 @@ class SiegeManagerAI(DistributedObjectAI, SiegeManagerBase):
         ship.b_setSiegeTeam(teamId)
         self.notify.debug('Ship %d joined siege team %d' % (ship.doId, teamId))
 
+        if self.scoreboard:
+            self.scoreboard.addScore(ship.doId, ship.getName(), teamId)
+
         if self._useRepairSpots:
             self.createShipRepairSpots(ship)
 
@@ -339,6 +355,9 @@ class SiegeManagerAI(DistributedObjectAI, SiegeManagerBase):
         self._teamShips[teamId].discard(shipId)
         self._sinkStreaks.pop(shipId, None)
         self.ignore('distObjDelete-%d' % shipId)
+
+        if self.scoreboard:
+            self.scoreboard.removeScore(shipId)
 
         # the pirates who sailed this ship have now lost their privateer crew...
         for avatarId, avatarShipId in list(self._avatar2ship.items()):
@@ -649,6 +668,11 @@ class SiegeManagerAI(DistributedObjectAI, SiegeManagerBase):
         worth = PVPGlobals.RenownWorthValues.get(sunkShip.getShipClass(), 0)
         self._teamScores[team] = self._teamScores.get(team, 0) + worth
         self.awardInfamy(attackerShip, worth)
+
+        if self.scoreboard:
+            self.scoreboard.addToScore(attackerShip.doId, worth)
+            self.scoreboard.addToStat(attackerShip.doId, PVPGlobals.KILLS, 1)
+            self.scoreboard.addToStat(sunkShip.doId, PVPGlobals.DEATHS, 1)
 
         if assistShip and assistShip.getSiegeTeam() == team and assistShip.doId != attackerShip.doId:
             self.awardInfamy(assistShip, worth // 2)

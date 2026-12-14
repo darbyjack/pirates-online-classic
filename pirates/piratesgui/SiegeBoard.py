@@ -5,9 +5,11 @@ class SiegeBoard:
     
     def __init__(self, holder):
         self.one = ScoreFrame(PiratesGuiGlobals.ScorePanelWidth, PiratesGuiGlobals.ScorePanelHeight, holder, 1, sortOrder = 2)
+        self.one.setup()
         self.one.setPos(-1.25, 0, -0.6)
         self.one.hide()
         self.two = ScoreFrame(PiratesGuiGlobals.ScorePanelWidth, PiratesGuiGlobals.ScorePanelHeight, holder, 2, sortOrder = 2)
+        self.two.setup()
         self.two.setPos(-1.25 + PiratesGuiGlobals.ScorePanelWidth + 0.01, 0, -0.6)
         self.two.hide()
 
