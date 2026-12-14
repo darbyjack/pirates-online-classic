@@ -480,6 +480,14 @@ def main():
             certifi.core.where = lambda: cacert_dst
         except Exception:
             traceback.print_exc()
+        # Panda's HTTPClient does not honor SSL_CERT_FILE on Android
+        # (its OpenSSL has no default cert store); load explicitly.
+        try:
+            from panda3d.core import HTTPClient
+            loaded = HTTPClient().loadCertificates(cacert_dst)
+            log('loaded bundled CA into HTTPClient (result=%r)' % (loaded,))
+        except Exception:
+            traceback.print_exc()
         log('bundled CA file installed for verified TLS')
 
     os.environ['POC_USERNAME'] = client.get('username', 'android-dev')
