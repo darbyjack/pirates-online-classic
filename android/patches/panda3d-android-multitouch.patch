@@ -468,14 +468,56 @@ index 177b9ec43..aae96460e 100644
 +  // ART ("attempting to detach while still running code") when the app
 +  // exits.  The thread terminates immediately after returning to Java.
  }
+diff --git a/panda/src/android/config_android.cxx b/panda/src/android/config_android.cxx
+index 75b2d42a8..2cf986618 100644
+--- a/panda/src/android/config_android.cxx
++++ b/panda/src/android/config_android.cxx
+@@ -29,6 +29,8 @@ jmethodID jni_PandaActivity_compressBitmap;
+ jmethodID jni_PandaActivity_showToast;
+ jmethodID jni_PandaActivity_setWindowTitle;
+ jmethodID jni_PandaActivity_findLibrary;
++JavaVM *jni_vm = nullptr;
++jmethodID jni_PandaActivity_pocSyncKeyboard;
+ 
+ jclass   jni_BitmapFactory_Options;
+ jfieldID jni_BitmapFactory_Options_outWidth;
+@@ -88,6 +90,12 @@ jint JNI_OnLoad(JavaVM *jvm, void *reserved) {
+   jni_PandaActivity_findLibrary = env->GetMethodID(jni_PandaActivity,
+                    "findLibrary", "(Ljava/lang/String;)Ljava/lang/String;");
+ 
++  // POC host bridge: remember the VM (for ctypes-originated sync
++  // calls that must attach the Python thread) and the sync method.
++  jni_vm = jvm;
++  jni_PandaActivity_pocSyncKeyboard = env->GetStaticMethodID(jni_PandaActivity,
++                   "pocSyncKeyboard", "(J[BZ)V");
++
+   jni_BitmapFactory_Options = env->FindClass("android/graphics/BitmapFactory$Options");
+   jni_BitmapFactory_Options = (jclass) env->NewGlobalRef(jni_BitmapFactory_Options);
+ 
+diff --git a/panda/src/android/config_android.h b/panda/src/android/config_android.h
+index 9ff8b2107..9f476685e 100644
+--- a/panda/src/android/config_android.h
++++ b/panda/src/android/config_android.h
+@@ -35,6 +35,10 @@ extern jmethodID jni_PandaActivity_createBitmap;
+ extern jmethodID jni_PandaActivity_compressBitmap;
+ extern jmethodID jni_PandaActivity_setWindowTitle;
+ extern jmethodID jni_PandaActivity_showToast;
++// POC host bridge (Pirates Online Classic Android build): the JavaVM
++// captured in JNI_OnLoad and PandaActivity.pocSyncKeyboard.
++extern JavaVM *jni_vm;
++extern jmethodID jni_PandaActivity_pocSyncKeyboard;
+ 
+ extern jclass   jni_BitmapFactory_Options;
+ extern jfieldID jni_BitmapFactory_Options_outWidth;
 diff --git a/panda/src/android/jni_PandaActivity.cxx b/panda/src/android/jni_PandaActivity.cxx
-index 4d51e9809..f6a9f2f9b 100644
+index 4d51e9809..cebb72fc3 100644
 --- a/panda/src/android/jni_PandaActivity.cxx
 +++ b/panda/src/android/jni_PandaActivity.cxx
-@@ -15,6 +15,13 @@
+@@ -15,6 +15,14 @@
  #include <sys/mman.h>
  #include <unistd.h>
  
++#include "config_android.h"
 +#include "throw_event.h"
 +
 +#include <cstring>
@@ -486,22 +528,8 @@ index 4d51e9809..f6a9f2f9b 100644
  #if __GNUC__ >= 4
  #define EXPORT_JNI extern "C" __attribute__((visibility("default")))
  #else
-@@ -39,10 +46,215 @@ Java_org_panda3d_android_PandaActivity_nativeMmap(JNIEnv* env, jclass, jint fd,
-   }
- }
- 
-+namespace {
-+void cache_activity_class(JNIEnv *env, jclass cls);
-+}  // namespace
-+
- /**
-  * Calls the given function pointer, passing the given data pointer.
-  */
- EXPORT_JNI void
+@@ -46,3 +54,181 @@ EXPORT_JNI void
  Java_org_panda3d_android_PandaActivity_nativeThreadEntry(JNIEnv* env, jobject self, jlong func, jlong data) {
-+  // Static native: the second argument is the PandaActivity jclass.
-+  // Cache it (and the sync method id) before any Python code runs.
-+  cache_activity_class(env, (jclass)self);
    ((void (*)(void *))(void *)func)((void *)data);
  }
 +
@@ -514,10 +542,6 @@ index 4d51e9809..f6a9f2f9b 100644
 +
 +namespace {
 +
-+JavaVM *g_vm = nullptr;
-+jclass g_activity_class = nullptr;   // global ref to PandaActivity
-+jmethodID g_sync_keyboard = nullptr; // pocSyncKeyboard(J[BZ)V
-+
 +std::mutex g_mutex;
 +float g_insets[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // top, left, bottom, right
 +bool g_insets_valid = false;
@@ -528,15 +552,6 @@ index 4d51e9809..f6a9f2f9b 100644
 +  std::string text;     // UTF-8 bytes
 +};
 +std::queue<ImeEvent> g_ime_queue;
-+
-+void cache_activity_class(JNIEnv *env, jclass cls) {
-+  if (g_activity_class != nullptr) {
-+    return;
-+  }
-+  g_activity_class = (jclass)env->NewGlobalRef(cls);
-+  g_sync_keyboard = env->GetStaticMethodID(
-+      g_activity_class, "pocSyncKeyboard", "(J[BZ)V");
-+}
 +
 +void append_json_escaped(std::string &out, const std::string &text) {
 +  static const char hex[] = "0123456789abcdef";
@@ -565,15 +580,9 @@ index 4d51e9809..f6a9f2f9b 100644
 +
 +}  // namespace
 +
-+EXPORT_JNI jint JNI_OnLoad(JavaVM *vm, void *) {
-+  g_vm = vm;
-+  return JNI_VERSION_1_6;
-+}
-+
 +EXPORT_JNI void
 +Java_org_panda3d_android_PandaActivity_nativeOnInsets(JNIEnv *env, jclass cls,
 +    jfloat top, jfloat left, jfloat bottom, jfloat right) {
-+  cache_activity_class(env, cls);
 +  {
 +    std::lock_guard<std::mutex> lock(g_mutex);
 +    g_insets[0] = top;
@@ -587,7 +596,6 @@ index 4d51e9809..f6a9f2f9b 100644
 +
 +EXPORT_JNI void
 +Java_org_panda3d_android_PandaActivity_nativeOnAudioFocus(JNIEnv *env, jclass cls, jint change) {
-+  cache_activity_class(env, cls);
 +  // AUDIOFOCUS_GAIN=1, LOSS=-1, LOSS_TRANSIENT=-2,
 +  // LOSS_TRANSIENT_CAN_DUCK=-3.
 +  if (change == 1) {
@@ -602,7 +610,6 @@ index 4d51e9809..f6a9f2f9b 100644
 +EXPORT_JNI void
 +Java_org_panda3d_android_PandaActivity_nativeOnImeEvent(JNIEnv *env, jclass cls,
 +    jlong session, jint kind, jbyteArray text) {
-+  cache_activity_class(env, cls);
 +  ImeEvent event;
 +  event.session = (unsigned long long)session;
 +  event.kind = kind;
@@ -658,14 +665,15 @@ index 4d51e9809..f6a9f2f9b 100644
 + */
 +extern "C" __attribute__((visibility("default")))
 +void POCAndroidKeyboardSync(unsigned long long session, const char *text, int obscured) {
-+  if (g_vm == nullptr || g_activity_class == nullptr || g_sync_keyboard == nullptr) {
++  if (jni_vm == nullptr || jni_PandaActivity == nullptr
++      || jni_PandaActivity_pocSyncKeyboard == nullptr) {
 +    return;
 +  }
 +  JNIEnv *env = nullptr;
 +  bool attached = false;
-+  jint status = g_vm->GetEnv((void **)&env, JNI_VERSION_1_6);
++  jint status = jni_vm->GetEnv((void **)&env, JNI_VERSION_1_6);
 +  if (status == JNI_EDETACHED) {
-+    if (g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
++    if (jni_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
 +      return;
 +    }
 +    attached = true;
@@ -678,12 +686,12 @@ index 4d51e9809..f6a9f2f9b 100644
 +    if (len > 0) {
 +      env->SetByteArrayRegion(array, 0, (jsize)len, (const jbyte *)text);
 +    }
-+    env->CallStaticVoidMethod(g_activity_class, g_sync_keyboard,
++    env->CallStaticVoidMethod(jni_PandaActivity, jni_PandaActivity_pocSyncKeyboard,
 +                              (jlong)session, array, (jboolean)(obscured != 0));
 +    env->DeleteLocalRef(array);
 +  }
 +  if (attached) {
-+    g_vm->DetachCurrentThread();
++    jni_vm->DetachCurrentThread();
 +  }
 +}
 +
