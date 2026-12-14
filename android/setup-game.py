@@ -32,7 +32,7 @@ setup(
     options={
         'build_apps': {
             'application_id': 'online.piratesclassic.androiddev',
-            'android_version_code': 2,
+            'android_version_code': 3,
             'android_min_sdk_version': 26,
             'android_target_sdk_version': 36,
             'android_abis': ABIS,
