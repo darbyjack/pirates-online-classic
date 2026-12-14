@@ -23,11 +23,13 @@ ABI="arm64-v8a"
 SERVER="10.0.2.2"
 RESOURCES="${POC_RESOURCES:-/home/glare/dev/pirates-og/poc-resources}"
 PANDA_WHEEL=""
+USERNAME="android-dev"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --abi) ABI="$2"; shift 2 ;;
         --server) SERVER="$2"; shift 2 ;;
         --resources) RESOURCES="$2"; shift 2 ;;
+        --username) USERNAME="$2"; shift 2 ;;
         --panda-wheel) PANDA_WHEEL="$2"; shift 2 ;;
         --tutorial) export POC_KEEP_TUTORIAL=1; shift ;;
         *) echo "Unknown argument: $1" >&2; exit 2 ;;
@@ -115,7 +117,7 @@ export POC_ANDROID_ABIS="$ABI"
 STAGE_WORK="$CACHE/game-stage-$ABI"
 rm -rf "$STAGE_WORK"
 python3 "$ROOT/android/prepare_game.py" "$STAGE_WORK" \
-    "$RESOURCES" "$SERVER" --username android-dev
+    "$RESOURCES" "$SERVER" --username "$USERNAME"
 STAGE="$STAGE_WORK/stage"
 cd "$STAGE"
 
@@ -162,7 +164,7 @@ APK="$ROOT/dist/android/pirates-online-classic-game-$ABI.apk"
 unzip -p "$APKS" universal.apk > "$APK"
 "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --verbose "$APK"
 
-printf 'APK=%s\nAPK_SHA256=%s\nAPK_SIZE_BYTES=%s\nABI=%s\nSERVER=%s\n' \
-    "$APK" "$(sha256sum "$APK" | cut -d' ' -f1)" "$(stat -c '%s' "$APK")" "$ABI" "$SERVER"
+printf 'APK=%s\nAPK_SHA256=%s\nAPK_SIZE_BYTES=%s\nABI=%s\nSERVER=%s\nUSERNAME=%s\n' \
+    "$APK" "$(sha256sum "$APK" | cut -d' ' -f1)" "$(stat -c '%s' "$APK")" "$ABI" "$SERVER" "$USERNAME"
 printf 'BUILD_SECONDS=%s\nEND_TO_END_SECONDS=%s\n' \
     "$((BUILD_END - BUILD_START))" "$(( $(date +%s) - SCRIPT_START ))"
