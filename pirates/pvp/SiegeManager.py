@@ -17,6 +17,10 @@ class SiegeManager(DistributedObject, SiegeManagerBase):
         self._scoreboardInterest = None
         self._siegeTeam = 0
         self._siegeTeamUpdater = FunctionCall(self._setSiegeTeam, localAvatar._siegeTeamSV)
+        # FunctionCall does not fire for the state var's current value, so sync
+        # once here: the avatar may already be on a siege team when this
+        # manager generates, e.g. when entering the ocean as a privateer...
+        self._siegeTeamUpdater.pushCurrentState()
         DistributedObject.generate(self)
         self._pvpTeamJoinable = {}
         base.cr.distributedDistrict.siegeManager = self
