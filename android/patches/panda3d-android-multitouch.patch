@@ -1,8 +1,19 @@
 diff --git a/makepanda/makepanda.py b/makepanda/makepanda.py
-index d78766efe..23682acb6 100755
+index d78766efe..709e4651b 100755
 --- a/makepanda/makepanda.py
 +++ b/makepanda/makepanda.py
-@@ -4967,6 +4967,14 @@ if GetTarget() == 'android':
+@@ -2122,6 +2122,10 @@ def CompileJava(target, src, opts):
+ 
+     classpath = BracketNameWithQuotes(SDK["ANDROID_JAR"] + ":" + GetOutputDir() + "/classes")
+     cmd += "-cp " + classpath + " "
++    # POC patch: single-file javac needs a sourcepath so cross-file
++    # references (PandaActivity <-> POC* helpers) resolve regardless
++    # of parallel target build order.
++    cmd += "-sourcepath " + BracketNameWithQuotes(os.path.join("panda", "src", "android")) + " "
+     cmd += "-d " + GetOutputDir() + "/classes "
+     cmd += BracketNameWithQuotes(src)
+     oscmd(cmd)
+@@ -4967,6 +4971,14 @@ if GetTarget() == 'android':
      TargetAdd('org/panda3d/android/PandaActivity$2.class', opts=OPTS+['DEPENDENCYONLY'], input='PandaActivity.java')
      TargetAdd('org/panda3d/android/PythonActivity.class', opts=OPTS, input='PythonActivity.java')
      TargetAdd('org/panda3d/android/PythonActivity$ActivityResultListener.class', opts=OPTS+['DEPENDENCYONLY'], input='PythonActivity.java')
@@ -17,7 +28,7 @@ index d78766efe..23682acb6 100755
  
      TargetAdd('classes.dex', input='org/panda3d/android/NativeIStream.class')
      TargetAdd('classes.dex', input='org/panda3d/android/NativeOStream.class')
-@@ -4975,6 +4983,12 @@ if GetTarget() == 'android':
+@@ -4975,6 +4987,12 @@ if GetTarget() == 'android':
      TargetAdd('classes.dex', input='org/panda3d/android/PandaActivity$2.class')
      TargetAdd('classes.dex', input='org/panda3d/android/PythonActivity.class')
      TargetAdd('classes.dex', input='org/panda3d/android/PythonActivity$ActivityResultListener.class')
