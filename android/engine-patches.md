@@ -83,3 +83,48 @@ work: `MapDecor` tolerates missing decor models instead of aborting
 world generation, and the Android boot installs no-op debug helpers
 (`exceptionLogged`, `quickProfile`, …) that Panda's PythonUtil only
 defines under `__debug__` but frozen (-O) builds lack.
+
+## Phase 3 additions (same patch file)
+
+- Primary-release coordinates: on a normal primary-finger lift the
+  emulated mouse is first moved to the lift event's final
+  coordinates, then released. Previously the release happened at
+  the last DOWN/MOVE position, so a finger lifting at a new spot
+  without an intervening MOVE clicked whatever was under the stale
+  position.
+- ES texture correctness (evidence-based, see the investigation in
+  docs/android-architecture.md): `uchar_l_to_rgba` wrote alpha=1
+  instead of 255 — with luminance now routed through RGBA upload,
+  every luminance texture was ~transparent, washing alpha-combined
+  terrain stages to neutral gray. `F_rgba`/`F_rgbm` internal format
+  on ES is now `GL_RGBA8` when sized is forced (unsized `GL_RGBA`
+  is rejected by ES2 `glTexStorage2D`, leaving `F_rgba` textures —
+  foliage palettes, GUI frames — incomplete and opaque black).
+  `F_sluminance{,_alpha}` internal formats are `GL_RGBA8` on ES to
+  match their RGBA external format (previously fell through to the
+  RGB default: invalid pairing).
+- Lifecycle: `APP_CMD_PAUSE`/`APP_CMD_RESUME` also emit
+  `poc-app-pause`/`poc-app-resume` (pause additionally cancels
+  touches); `APP_CMD_CONTENT_RECT_CHANGED` emits
+  `poc-insets-changed`; null-window guards on `CONFIG_CHANGED` /
+  `WINDOW_RESIZED` size queries.
+- IME gate: while the native soft-keyboard proxy owns input, the
+  `poc-android-ime-active` config variable (set by the Python
+  bridge) makes `handle_key_event` drop raw key events so hardware
+  keyboards cannot double-type (the bridge replays IME commits as
+  synthetic keystrokes into PGEntry).
+- Native host bridge (`panda/src/android`): nested POC classes in
+  `PandaActivity.java` (proxy IME `EditText` with
+  composition-aware committed-text snapshots, `WindowInsets`
+  listener for system bars + cutout + IME, audio-focus
+  request/listener), JNI entry points in `jni_PandaActivity.cxx`
+  feeding a mutex-guarded event queue plus
+  `POCAndroidKeyboardSync`/`POCAndroidKeyboardDrain`/
+  `POCAndroidSafeAreaFractions` ctypes exports from
+  `libp3android.so`, and the upstream `JNI_OnLoad` in
+  `config_android.cxx` additionally caching the `JavaVM` and the
+  `pocSyncKeyboard` method id. `makepanda.py` gains the nested-class
+  `TargetAdd`s so the classes land in the wheel's `classes.dex`.
+- MapDecor's missing-model tolerance is now gated to explicitly
+  flagged Android dev builds (`poc-allow-missing-decor-models` +
+  `MobilePlatform.isAndroid()`); desktop/iOS raise as before.
