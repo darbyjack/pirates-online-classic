@@ -179,13 +179,22 @@ def stage(work, resources, server, username):
 
     # Extraction manifest: the Android asset VFS cannot list directories,
     # so the boot code extracts by explicit path list.  Each entry
-    # carries the staged file size; the content_id (SHA-256 over
-    # sorted 'section/path:size' lines) versions the whole bundle, so
-    # APK upgrades are detected by content at boot instead of by a
-    # hardcoded marker name (see android_game_boot.ensure_extracted).
+    # carries the staged file size AND SHA-256 (size alone misses
+    # same-size content changes like skip-tutorial #t -> #f); the
+    # content_id (SHA-256 over sorted 'section/path:sha256' lines)
+    # versions the whole bundle, so APK upgrades are detected by
+    # content at boot instead of by a hardcoded marker name (see
+    # android_game_boot.ensure_extracted).
     def relfiles(root):
-        return [{"path": str(p.relative_to(root)), "size": p.stat().st_size}
-                for p in sorted(root.rglob("*")) if p.is_file()]
+        entries = []
+        for p in sorted(root.rglob("*")):
+            if p.is_file():
+                entries.append({
+                    "path": str(p.relative_to(root)),
+                    "size": p.stat().st_size,
+                    "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+                })
+        return entries
 
     sections = {
         "resources": relfiles(stage_dir / "resources"),
@@ -196,7 +205,7 @@ def stage(work, resources, server, username):
     for section in sorted(sections):
         for entry in sections[section]:
             digest.update(("%s/%s:%s\n" % (section, entry["path"],
-                                           entry["size"])).encode())
+                                           entry["sha256"])).encode())
     (stage_dir / "extract-manifest.json").write_text(json.dumps({
         "version": 1,
         "content_id": digest.hexdigest(),

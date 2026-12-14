@@ -48,13 +48,14 @@ def make_manifest(assets):
     """
     sections = {}
     for section, files in assets.items():
-        sections[section] = [{'path': rel, 'size': len(data)}
+        sections[section] = [{'path': rel, 'size': len(data),
+                              'sha256': hashlib.sha256(data).hexdigest()}
                              for rel, data in sorted(files.items())]
     digest = hashlib.sha256()
     for section in sorted(sections):
         for entry in sections[section]:
             digest.update(('%s/%s:%s\n' % (section, entry['path'],
-                                           entry['size'])).encode())
+                                           entry['sha256'])).encode())
     return {'version': 1, 'content_id': digest.hexdigest(),
             'sections': sections}
 
@@ -177,6 +178,20 @@ class ExtractionTests(BootTestCase):
         self.run_ensure(BASE_ASSETS)
         self.assertEqual(target.read_bytes(), b'alpha')
         self.assertFalse(tmp.exists())
+
+    def test_same_size_content_change_is_refreshed(self):
+        # 'skip-tutorial #t' -> '#f' across builds: identical size,
+        # different content.  Size-only verification would keep the
+        # stale file; hash verification must refresh it.
+        assets = dict(BASE_ASSETS)
+        assets['config'] = dict(BASE_ASSETS['config'])
+        assets['config']['general.prc'] = b'skip-tutorial #t\n'
+        self.run_ensure(assets)
+        assets['config']['general.prc'] = b'skip-tutorial #f\n'
+        self.run_ensure(assets)
+        self.assertEqual(
+            (self.game_dir / 'config/general.prc').read_bytes(),
+            b'skip-tutorial #f\n')
 
     def test_corrupted_config_default_is_restored(self):
         self.run_ensure(BASE_ASSETS)

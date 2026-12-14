@@ -65,17 +65,20 @@ def files_dir():
 
 
 def manifest_entries(manifest, section):
-    """Normalize one manifest section to [(relpath, size-or-None)].
+    """Normalize one manifest section to [(relpath, size, sha256)].
 
-    Current manifests carry {'path', 'size'} dicts; plain string
-    entries (unknown size) are rewritten unconditionally.
+    Current manifests carry {'path', 'size', 'sha256'} dicts; plain
+    string entries (unknown size/hash) are rewritten unconditionally.
+    Hash verification (not size alone) is required: config flips
+    like 'skip-tutorial #t' -> '#f' are same-size content changes.
     """
     entries = []
     for item in manifest.get('sections', {}).get(section, []):
         if isinstance(item, dict):
-            entries.append((item['path'], item.get('size')))
+            entries.append((item['path'], item.get('size'),
+                            item.get('sha256')))
         else:
-            entries.append((item, None))
+            entries.append((item, None, None))
     return entries
 
 
@@ -83,13 +86,22 @@ def manifest_content_id(manifest):
     """Recompute the manifest content id from its entries.
 
     Matches prepare_game.py: SHA-256 over sorted
-    'section/path:size' lines.  Detects both APK upgrades (new
+    'section/path:sha256' lines.  Detects both APK upgrades (new
     content -> new id) and a corrupted packaged manifest.
     """
     digest = hashlib.sha256()
     for section in sorted(manifest.get('sections', {})):
-        for relpath, size in sorted(manifest_entries(manifest, section)):
-            digest.update(('%s/%s:%s\n' % (section, relpath, size)).encode())
+        for relpath, size, sha256 in sorted(manifest_entries(manifest, section)):
+            digest.update(('%s/%s:%s\n'
+                           % (section, relpath, sha256 or size)).encode())
+    return digest.hexdigest()
+
+
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b''):
+            digest.update(chunk)
     return digest.hexdigest()
 
 
@@ -128,13 +140,17 @@ def extract_tree(vfs, asset_prefix, entries, dst, prune=False):
 
     written = kept = pruned = 0
     wanted = set()
-    for relpath, size in entries:
+    for relpath, size, sha256 in entries:
         wanted.add(relpath)
         target = os.path.join(dst, relpath)
-        if size is not None and os.path.isfile(target) \
-                and os.path.getsize(target) == size:
-            kept += 1
-            continue
+        if os.path.isfile(target):
+            if sha256 is not None:
+                if _file_sha256(target) == sha256:
+                    kept += 1
+                    continue
+            elif size is not None and os.path.getsize(target) == size:
+                kept += 1
+                continue
         src = asset_prefix.rstrip('/') + '/' + relpath
         data = vfs.readFile(Filename(src), True)
         if data is None:

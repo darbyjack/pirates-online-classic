@@ -125,8 +125,19 @@ class StagingManifestTests(unittest.TestCase):
         for section in sorted(manifest_a['sections']):
             for entry in manifest_a['sections'][section]:
                 digest.update(('%s/%s:%s\n' % (section, entry['path'],
-                                               entry['size'])).encode())
+                                               entry['sha256'])).encode())
         self.assertEqual(digest.hexdigest(), manifest_a['content_id'])
+        # Same-size content change must change the entry hash (and id):
+        # 'skip-tutorial #t' -> '#f' is the motivating case.
+        stage_c = self._stage({'phase_2/models/x.bam': b'BBBBBB'})
+        entry_a = [e for e in manifest_a['sections']['resources']
+                   if e['path'] == 'phase_2/models/x.bam'][0]
+        manifest_c = json.loads(
+            (stage_c / 'extract-manifest.json').read_text())
+        entry_c = [e for e in manifest_c['sections']['resources']
+                   if e['path'] == 'phase_2/models/x.bam'][0]
+        self.assertEqual(entry_a['size'], entry_c['size'])
+        self.assertNotEqual(entry_a['sha256'], entry_c['sha256'])
 
 
 if __name__ == '__main__':
