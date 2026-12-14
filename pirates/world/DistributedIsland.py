@@ -937,6 +937,9 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         largeObjectsLOD = self.largeObjectsHigh.getParent()
         largeGeomCache.setData(largeObjectsLOD.node(), 0)
         self._storeCacheRecord(largeGeomCache)
+        # Capture the large-objects snapshot now, before High/Low are
+        # detached below (retaining later would copy an empty LOD node).
+        _memLargeCopy = largeObjectsLOD.node().copySubgraph() if self._memoryCacheEnabled() else None
         objectsHighParent = self.largeObjectsHigh.getParent()
         self.largeObjectsHigh.detachNode()
         objectsLowParent = self.largeObjectsLow.getParent()
@@ -982,7 +985,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             self._retainMemorySnapshot({
                 'core': self.node(),
                 'grid': self.staticGridRoot.node(),
-                'large': largeObjectsLOD.node(),
+                'large': _memLargeCopy if _memLargeCopy is not None else largeObjectsLOD.node(),
                 'anims': self.animNode.node(),
                 })
         if not shipDeployer.isEmpty():
@@ -1078,7 +1081,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                     restored = True
                     IslandBench.record('memoryCacheHit', island=self.name, uid=str(self.uniqueId))
                 except Exception as err:
-                    self.notify.warning('Island memory-cache restore failed (%s); trying disk cache' % err)
+                    self.notify.warning('Island memory-cache restore failed at %s (%s); trying disk cache' % (getattr(self, '_benchRestoreStage', '?'), err))
                     self._benchCachePath = 'build-corrupt-memory-cache'
                     try:
                         self.cleanupIslandData()
@@ -1100,7 +1103,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                     self._benchCachePath = 'disk-cache'
                     restored = True
                 except Exception as err:
-                    self.notify.warning('Island cache restore failed (%s); rebuilding' % err)
+                    self.notify.warning('Island cache restore failed at %s (%s); rebuilding' % (getattr(self, '_benchRestoreStage', '?'), err))
                     self._benchCachePath = 'build-corrupt-cache'
                     try:
                         self.cleanupIslandData()
@@ -1159,15 +1162,18 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             self._onMemoryCacheEvict(evictedKey)
 
     def _applyPreparedSnapshot(self, prepared):
+        self._benchRestoreStage = 'core'
         newData = prepared['core']
         self.collisions.removeNode()
         self.node().stealChildren(newData)
         self.node().copyTags(newData)
         self.collisions = self.find('collisions')
+        self._benchRestoreStage = 'grid'
         newData = prepared['grid']
         self.staticGridRoot.node().stealChildren(newData)
         self.staticGridRoot.node().copyTags(newData)
         self.staticGridRoot.setClipPlane(base.farCull)
+        self._benchRestoreStage = 'large'
         newData = prepared['large']
         largeObjects = NodePath(newData)
         largeObjects.reparentTo(self.allDetails)
@@ -1178,6 +1184,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         for np in self.largeObjectsHigh.findAllMatches('**/+LODNode'):
             np.setClipPlane(base.farCull)
 
+        self._benchRestoreStage = 'anims'
         newData = prepared['anims']
         self.animNode.node().stealChildren(newData)
         self.animNode.node().copyTags(newData)
