@@ -159,13 +159,18 @@ jobs:
       # on the compiler, its flags and the Python ABI, so a cache restored
       # from a different toolchain than the runner's is worthless: GitHub
       # rolls new runner images out gradually, and during each rollout some
-      # runners have the old compiler and some the new one.  Scope the
-      # Actions cache key to a fingerprint of this runner's actual toolchain
-      # (compiler + SDK + Python) so every runner restores the cache its own
-      # compiler produced, whichever image it happens to be on.  The first
-      # build on a new toolchain still compiles everything -- the scope only
-      # stops useless restores and cohort mix-ups, it does not weaken the
-      # cache's own integrity checks.
+      # runners have the old image and some the new one.  Scope the Actions
+      # cache key to a fingerprint of this runner's actual toolchain so
+      # every runner restores the cache its own toolchain produced,
+      # whichever image it happens to be on.  The fingerprint leads with
+      # the runner image version: version banners alone do not distinguish
+      # images (two Windows images with identical Python/clang/MSVC/SDK
+      # banners still gave clcache 0 hits across images), while the image
+      # version does.  The compiler/Python probes follow, for tools whose
+      # version can move within one image (e.g. apt-installed clang).
+      # The first build on a new toolchain still compiles everything --
+      # the scope only stops useless restores and cohort mix-ups, it does
+      # not weaken the cache's own integrity checks.
       - name: Fingerprint the build toolchain
         id: toolchain
         shell: bash
@@ -173,6 +178,11 @@ jobs:
           set -uo pipefail
           probe() { "$@" 2>/dev/null | head -n 2 || true; }
           {
+            # Hosted runners expose the image they were provisioned with;
+            # grep -i because Windows bash steps do not guarantee the
+            # variables' case.  Absent on self-hosted/local runners, where
+            # the probes below still scope the cache.
+            env | grep -iE '^image(os|version)=' || true
             python --version 2>/dev/null || true
             case "${{ matrix.os }}" in
               linux)
