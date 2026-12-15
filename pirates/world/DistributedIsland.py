@@ -923,15 +923,18 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         localAvatar.detachNode()
         largeObjectsLOD = self.largeObjectsHigh.getParent()
         largeGeomCache.setData(largeObjectsLOD.node(), 0)
-        base.bamCache.store(largeGeomCache)
+        if base.config.GetBool('want-disk-cache', 0):
+            base.bamCache.store(largeGeomCache)
         objectsHighParent = self.largeObjectsHigh.getParent()
         self.largeObjectsHigh.detachNode()
         objectsLowParent = self.largeObjectsLow.getParent()
         self.largeObjectsLow.detachNode()
         gridGeomCache.setData(self.staticGridRoot.node(), 0)
-        base.bamCache.store(gridGeomCache)
+        if base.config.GetBool('want-disk-cache', 0):
+            base.bamCache.store(gridGeomCache)
         animCache.setData(self.animNode.node(), 0)
-        base.bamCache.store(animCache)
+        if base.config.GetBool('want-disk-cache', 0):
+            base.bamCache.store(animCache)
         allDetailsParent = self.allDetails.getParent()
         self.allDetails.detachNode()
         for sphere in self.zoneSphere:
@@ -951,7 +954,8 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             shipDeployer.detachNode()
 
         coreCache.setData(self.node(), 0)
-        base.bamCache.store(coreCache)
+        if base.config.GetBool('want-disk-cache', 0):
+            base.bamCache.store(coreCache)
         if not shipDeployer.isEmpty():
             shipDeployer.reparentTo(self)
 
@@ -983,7 +987,8 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                 flat.removeNode()
 
             islandGeomCache.setData(self.geom.node(), 0)
-            base.bamCache.store(islandGeomCache)
+            if base.config.GetBool('want-disk-cache', 0):
+                base.bamCache.store(islandGeomCache)
         else:
             self.geom = NodePath('bad island')
             self.notify.warning('Island %s,%s terrain failed to load!' % (self.doId, self.name))
