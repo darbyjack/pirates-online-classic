@@ -17,10 +17,28 @@ class TargetManagerAI(DistributedObjectAI, TargetManagerBase):
 
         self.projectiles = {}
 
+        # targets with at least one attacker: the only ones whose per-step
+        # update can do anything. objectDict holds every registered NPC, so
+        # scanning it whole every step wasted work on idle targets.
+        self._activeTargets = set()
+
         self.__updateTargetsTask = None
 
+    def _getActiveTargets(self):
+        # lazy, so instances assembled without __init__ still work:
+        active = getattr(self, '_activeTargets', None)
+        if active is None:
+            active = self._activeTargets = set()
+
+        return active
+
     def __updateTargets(self, task):
-        for targetId, attackers in list(self.objectDict.items()):
+        for targetId in list(self._getActiveTargets()):
+            attackers = self.objectDict.get(targetId)
+            if not attackers:
+                self._getActiveTargets().discard(targetId)
+                continue
+
             self.air.battleMgr.updateTarget(targetId, attackers)
 
         return task.cont
@@ -54,6 +72,7 @@ class TargetManagerAI(DistributedObjectAI, TargetManagerBase):
 
             self.removeAttacker(attacker, target)
 
+        self._getActiveTargets().discard(target.doId)
         del self.objectDict[target.doId]
 
     def clearTarget(self, target):
@@ -70,6 +89,9 @@ class TargetManagerAI(DistributedObjectAI, TargetManagerBase):
                 continue
 
             self.removeAttacker(attacker, target)
+
+        if not self.objectDict.get(target.doId):
+            self._getActiveTargets().discard(target.doId)
 
     def hasAttacker(self, attackerId, targetId):
         if targetId not in self.objectDict:
@@ -89,6 +111,7 @@ class TargetManagerAI(DistributedObjectAI, TargetManagerBase):
             return
 
         attackers.append(attacker.doId)
+        self._getActiveTargets().add(target.doId)
 
         # enemies being attacked join the battle, players being attacked by
         # another player decide for themselves when to draw their weapon...
@@ -110,6 +133,9 @@ class TargetManagerAI(DistributedObjectAI, TargetManagerBase):
             return
 
         attackers.remove(attacker.doId)
+        if not attackers:
+            self._getActiveTargets().discard(target.doId)
+
         self.air.battleMgr.clearAttacker(target, attacker)
         attacker.b_setCurrentTarget(0)
 
@@ -123,6 +149,9 @@ class TargetManagerAI(DistributedObjectAI, TargetManagerBase):
                 continue
 
             attackerDoIds.remove(attacker.doId)
+            if not attackerDoIds:
+                self._getActiveTargets().discard(targetDoId)
+
             target = self.air.doId2do.get(targetDoId)
             if target:
                 self.air.battleMgr.clearAttacker(target, attacker)
