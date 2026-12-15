@@ -385,7 +385,11 @@ def write_embedded_module(args):
         f.write('# The release config and dc files (and Panda3D\'s prc files), zlib\n')
         f.write('# compressed; build/client_main.py serves them to the game from memory.\n')
         f.write('import zlib\n\n')
-        f.write('CLIENT_VERSION = %r\n\n' % args.version)
+        f.write('CLIENT_VERSION = %r\n' % args.version)
+        # Marker for non-Nuitka packaging (e.g. a CPython bundle) that
+        # compiles this generated module in: client_main.py treats its
+        # presence as release/embedded mode instead of __compiled__.
+        f.write('EMBEDDED = True\n\n')
         f.write('GAME_FILES = {\n')
         for name in sorted(game):
             f.write('    %r: %r,\n' % (name, read(game[name])))
