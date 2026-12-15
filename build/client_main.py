@@ -294,7 +294,10 @@ def mount_embedded_game_files(game_dir, files):
 def bundled_root():
     """Where Nuitka put the bundled files (panda3d/, DLLs).  In onefile mode
     that is the unpack folder, not the folder holding the executable."""
-    return os.path.dirname(os.path.abspath(__file__))
+    # Panda3D's build_apps freezer does not define __file__ for __main__;
+    # fall back to argv[0] (the frozen executable) there.
+    origin = globals().get('__file__') or sys.argv[0]
+    return os.path.dirname(os.path.abspath(origin))
 
 
 def point_panda_at_bundle():
