@@ -180,9 +180,11 @@ jobs:
           {
             # Hosted runners expose the image they were provisioned with;
             # grep -i because Windows bash steps do not guarantee the
-            # variables' case.  Absent on self-hosted/local runners, where
-            # the probes below still scope the cache.
-            env | grep -iE '^image(os|version)=' || true
+            # variables' case.  Lowercased and sorted so environment
+            # ordering/case can never change the fingerprint.  Absent on
+            # self-hosted/local runners, where the probes below still
+            # scope the cache.
+            env | grep -iE '^image(os|version)=' | tr '[:upper:]' '[:lower:]' | LC_ALL=C sort || true
             python --version 2>/dev/null || true
             case "${{ matrix.os }}" in
               linux)
@@ -215,9 +217,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.nuitka-cache
-          key: nuitka-${{ matrix.os }}-${{ steps.toolchain.outputs.compiler }}-${{ hashFiles('requirements-build.txt') }}-${{ github.sha }}
+          key: nuitka-${{ matrix.os }}-${{ steps.toolchain.outputs.compiler }}-${{ hashFiles('requirements.txt', 'requirements-build.txt') }}-${{ github.sha }}
           restore-keys: |
-            nuitka-${{ matrix.os }}-${{ steps.toolchain.outputs.compiler }}-${{ hashFiles('requirements-build.txt') }}-
+            nuitka-${{ matrix.os }}-${{ steps.toolchain.outputs.compiler }}-${{ hashFiles('requirements.txt', 'requirements-build.txt') }}-
 
       - name: Check the build
         run: python build/nuitka_build.py --dry-run --version ${{ steps.version.outputs.version }} --resources-dir resources

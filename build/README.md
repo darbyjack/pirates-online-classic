@@ -407,10 +407,11 @@ modules pick their resource path under `if __debug__`, and the magic words and
   and Python version, so a runner image update (new compiler) means one
   slow build before the cache is warm again. In CI the Actions cache key is
   scoped to a fingerprint of the runner image version plus its
-  compiler/SDK/Python versions for exactly
-  this reason (the image version matters: two images can share identical
-  compiler version banners yet still miss every cache entry): during the
-  gradual image rollout, half the runners have the
+  compiler/SDK/Python versions, and the key also hashes both
+  requirements files, for exactly this reason (the image version matters:
+  two images can share identical compiler version banners yet still miss
+  every cache entry): during the gradual image rollout, half the runners
+  have the
   old compiler and half the new one, and an unscoped restore-keys prefix
   hands each runner whichever cache was saved last, hit or miss. A newer
   push to a branch also cancels its still-running branch build, so a burst
