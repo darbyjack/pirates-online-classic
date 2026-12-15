@@ -4,6 +4,7 @@ from direct.distributed import DistributedObject
 from pirates.ship import DistributedShip
 from pirates.piratesbase import PiratesGlobals
 from pirates.world import ZoneLOD
+from pirates.world import IslandBench
 from direct.showbase.PythonUtil import report
 from otp.otpbase import OTPLocalizer
 from pirates.piratesbase import PLocalizer
@@ -531,6 +532,7 @@ class DistributedTeleportMgr(DistributedObject.DistributedObject):
 
     @report(types=['deltaStamp'], prefix='------', dConfigParam='want-teleport-report')
     def forceTeleportStart(self, instanceName, tzDoId, thDoId, worldGridDoId, tzParent, tzZone):
+        IslandBench.record('forceTeleportStart', instance=instanceName)
         s = MiniLogSentry(self.miniLog, 'forceTeleportStart', instanceName, tzDoId, thDoId, worldGridDoId, tzParent, tzZone)
         self.setAmInTeleport()
         if not base.transitions.fadeOutActive():
@@ -573,6 +575,7 @@ class DistributedTeleportMgr(DistributedObject.DistributedObject):
 
     @report(types=['deltaStamp'], prefix='------', dConfigParam='want-teleport-report')
     def teleportAddInterestCompleteTZ(self, tzDoId, thDoId, worldGridDoId):
+        IslandBench.record('teleportAddInterestComplete')
         s = MiniLogSentry(self.miniLog, 'teleportAddInterestCompleteTZ', tzDoId, thDoId, worldGridDoId)
         base.cr.relatedObjectMgr.requestObjects([tzDoId], eachCallback=lambda param1, param2=thDoId: self.teleportZoneExists(param1, param2))
 
@@ -583,6 +586,7 @@ class DistributedTeleportMgr(DistributedObject.DistributedObject):
 
     @report(types=['deltaStamp'], prefix='------', dConfigParam='want-teleport-report')
     def teleportHandlerExists(self, teleportHandler, teleportZone):
+        IslandBench.record('teleportHandlerExists')
         s = MiniLogSentry(self.miniLog, 'teleportHandlerExists', teleportHandler, teleportZone)
         teleportHandler.instanceName = self.instanceName
         teleportHandler.instanceType = self.instanceType

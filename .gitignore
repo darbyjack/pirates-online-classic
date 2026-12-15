@@ -170,6 +170,9 @@ local/
 # Claude Code local state and agent worktrees
 .claude/
 
+# Island-load benchmark output (IslandBench)
+bench/
+
 # IOS
 *.ipa
 *.app
