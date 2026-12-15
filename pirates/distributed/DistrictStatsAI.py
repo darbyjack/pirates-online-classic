@@ -26,9 +26,20 @@ COMBAT_STATES = ('Battle', 'AttackChase')
 MAX_PARENT_DEPTH = 8
 
 
+# Class names by type, computed once: the heartbeat scan used to walk every
+# object's MRO comparing name strings, for thousands of objects every 15s.
+_classNamesByType = {}
+
+
 def isA(obj, className):
     """isinstance by class name, so this module needn't import the world, ship and NPC classes."""
-    return any(cls.__name__ == className for cls in type(obj).__mro__)
+    objType = type(obj)
+    classNames = _classNamesByType.get(objType)
+    if classNames is None:
+        classNames = _classNamesByType[objType] = frozenset(
+            cls.__name__ for cls in objType.__mro__)
+
+    return className in classNames
 
 
 def getAreaName(area):

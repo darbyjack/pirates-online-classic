@@ -91,6 +91,17 @@ class DistrictStatsAITests(unittest.TestCase):
         })
         self.assertNotIn('100000001', json.dumps(result))
 
+    def test_isA_matches_base_class_names(self):
+        townfolk = make(DistributedNPCTownfolkAI, 23, 11)
+        skeleton = make(DistributedNPCSkeletonAI, 20, 11)
+        # subclass instances match their base class names, repeatedly (cached):
+        for _ in range(2):
+            self.assertTrue(stats.isA(townfolk, 'DistributedBattleNPCAI'))
+            self.assertTrue(stats.isA(townfolk, 'DistributedNPCTownfolkAI'))
+            self.assertTrue(stats.isA(skeleton, 'DistributedBattleNPCAI'))
+            self.assertFalse(stats.isA(skeleton, 'DistributedNPCTownfolkAI'))
+            self.assertFalse(stats.isA(townfolk, 'DistributedPlayerPirateAI'))
+
     def test_a_failing_collector_keeps_the_others(self):
         air = self.makeAir()
         air.shipManager.getPlayerShips.side_effect = RuntimeError('boom')
