@@ -103,14 +103,25 @@ class BattleManagerAI(BattleManagerBase):
         if not targetParent:
             return 0
 
-        attackerPos, targetPos = attacker.getPos(), target.getPos()
         if isinstance(targetParent, NodePath) and isinstance(attacker, NodePath) and isinstance(target, NodePath) and \
                 targetParent.isAncestorOf(attacker) and targetParent.isAncestorOf(target):
             # Grid-cell positions use different local origins; compare both in
             # their shared game area's frame. Detached ship avatars keep their
-            # existing deck-local coordinates.
-            attackerPos = attacker.getPos(targetParent)
-            targetPos = target.getPos(targetParent)
+            # existing deck-local coordinates. Both positions are already in
+            # that frame, so the distance needs no throwaway NodePaths - as
+            # long as nothing at or above the shared parent scales space
+            # (getDistance below measures in world space, where a scaled
+            # ancestor would stretch the result; rotations and translations
+            # preserve length, and scales below the parent are already
+            # folded into the positions)...
+            node = targetParent
+            while not node.isEmpty() and node.getScale() == (1, 1, 1):
+                node = node.getParent()
+
+            if node.isEmpty():
+                return (attacker.getPos(targetParent) - target.getPos(targetParent)).length()
+
+        attackerPos, targetPos = attacker.getPos(), target.getPos()
 
         targetNP = NodePath('psuedo-target-%d' % target.doId)
         targetNP.setPosHpr(targetParent, targetPos, target.getHpr())
