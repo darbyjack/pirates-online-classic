@@ -38,6 +38,8 @@ import shutil
 import sys
 import tarfile
 import time
+import urllib.request
+import zipfile
 from types import SimpleNamespace
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
@@ -56,6 +58,79 @@ DEP_PACKAGES = ('panda3d', 'direct', 'pandac', 'requests', 'urllib3',
 # a matching --pbs-tarball.
 PINNED_PBS_SHA256 = ('482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d7'
                      '60796' + '474609aad')
+
+# Hash-locked dependency wheels (name -> filename, sha256, url).
+# direct/ and pandac/ ship inside the panda3d wheel.  Versions match
+# requirements.txt pins/resolved set used in iteration 1.
+PINNED_WHEELS = {
+    'panda3d': (
+        '1.10.16',
+        'panda3d-1.10.16-cp312-cp312-manylinux2014_x86_64.whl',
+        '7ab1a4d93897c03014d7749d173f5fcb2ac3a3cd747e2468247acd2022efd23c',
+        'https://files.pythonhosted.org/packages/26/90/'
+        '402848a9929a9e734f9c4da98f61c5501bfed084b5d0fb92e3fbb8d0d49b/'
+        'panda3d-1.10.16-cp312-cp312-manylinux2014_x86_64.whl'),
+    'requests': (
+        '2.34.2', 'requests-2.34.2-py3-none-any.whl',
+        '2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0',
+        'https://files.pythonhosted.org/packages/a0/f4/'
+        'c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/'
+        'requests-2.34.2-py3-none-any.whl'),
+    'urllib3': (
+        '2.8.1', 'urllib3-2.8.1-py3-none-any.whl',
+        '12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435',
+        'https://files.pythonhosted.org/packages/2a/6c/'
+        '4df62db7d535c9b55abf7dfc92f86f15234eb82f7f45ce9ffc2be9f70743/'
+        'urllib3-2.8.1-py3-none-any.whl'),
+    'certifi': (
+        '2026.11.20', 'certifi-2026.11.20-py3-none-any.whl',
+        '7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f',
+        'https://files.pythonhosted.org/packages/6d/39/'
+        '5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/'
+        'certifi-2026.11.20-py3-none-any.whl'),
+    'idna': (
+        '3.22', 'idna-3.22-py3-none-any.whl',
+        '31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4',
+        'https://files.pythonhosted.org/packages/30/a7/'
+        'caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/'
+        'idna-3.22-py3-none-any.whl'),
+    'charset-normalizer': (
+        '3.5.3',
+        'charset_normalizer-3.5.3-cp312-cp312-manylinux1_x86_64.'
+        'manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl',
+        'e5e4785d8a0adeadfbdf75f4efc357911842674651cbafd7e97f69b11ec3cbc6',
+        'https://files.pythonhosted.org/packages/67/92/'
+        '6db11254f4009dd980e17473a0ee4a4b54945df4d8346af4bef8999ab85a/'
+        'charset_normalizer-3.5.3-cp312-cp312-manylinux1_x86_64.'
+        'manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl'),
+    'semidbm': (
+        '0.5.1', 'semidbm-0.5.1-py2.py3-none-any.whl',
+        'add3e644dd6afcce83d1752b34ff80fa4e2b37b4ce6bce3289ad19d6f0bcd6ae',
+        'https://files.pythonhosted.org/packages/d6/9d/'
+        '44d4d3716844aa51b57123cdb1c7e7fedabcfd38781d58fa95cebbcddaf7/'
+        'semidbm-0.5.1-py2.py3-none-any.whl'),
+}
+
+
+def fetch_pinned_wheels(cache_dir):
+    """Download (or reuse from cache) every pinned wheel, verifying
+    SHA-256 against the lock table before returning paths."""
+    os.makedirs(cache_dir, exist_ok=True)
+    paths = {}
+    for name, (_ver, filename, sha, url) in PINNED_WHEELS.items():
+        dest = os.path.join(cache_dir, filename)
+        if not (os.path.isfile(dest) and sha256_file(dest) == sha):
+            tmp = dest + '.tmp'
+            log('downloading %s' % filename)
+            with urllib.request.urlopen(url, timeout=120) as r, \
+                    open(tmp, 'wb') as f:
+                shutil.copyfileobj(r, f)
+            if sha256_file(tmp) != sha:
+                os.unlink(tmp)
+                raise SystemExit('wheel SHA-256 mismatch for %s' % filename)
+            os.replace(tmp, dest)
+        paths[name] = dest
+    return paths
 
 PRUNE_PATHS = (
     'bin/pip', 'bin/pip3', 'bin/pip3.12', 'bin/idle3', 'bin/idle3.12',
@@ -161,6 +236,30 @@ def dep_version(versions, pkg):
     return versions.get(re.sub(r'[-_.]+', '-', pkg).lower())
 
 
+def compile_python_tree(root, dfile_base, skip=()):
+    """Precompile every .py under root into its __pycache__ (checked-hash
+    pycs with paths relative to dfile_base, for determinism)."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        if '__pycache__' in dirnames:
+            dirnames.remove('__pycache__')
+        dirnames[:] = [d for d in dirnames
+                       if d not in skip and '.dist-info' not in d]
+        if '.dist-info' in dirpath:
+            continue
+        for name in filenames:
+            if not name.endswith('.py'):
+                continue
+            src = os.path.join(dirpath, name)
+            mod = name[:-3]
+            cache = os.path.join(dirpath, '__pycache__',
+                                  '%s.cpython-312.pyc' % mod)
+            os.makedirs(os.path.dirname(cache), exist_ok=True)
+            dfile = os.path.relpath(src, dfile_base).replace(os.sep, '/')
+            py_compile.compile(
+                src, cfile=cache, dfile=dfile, doraise=True, optimize=0,
+                invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+
+
 def module_file_map():
     """dotted module name -> source path, for the local game packages."""
     import collect_modules
@@ -217,7 +316,13 @@ def compile_closure(game_dir):
         else:
             dest = os.path.join(game_dir, *name.split('.')) + '.pyc'
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        py_compile.compile(src, cfile=dest, doraise=True, optimize=0)
+        # Deterministic bytecode: hash-based invalidation (no embedded
+        # source mtime) and a repo-relative co_filename, so identical
+        # sources produce byte-identical .pyc on any build machine.
+        dfile = os.path.relpath(src, REPO_ROOT).replace(os.sep, '/')
+        py_compile.compile(src, cfile=dest, dfile=dfile, doraise=True,
+                           optimize=0,
+                           invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
         count += 1
     if missing:
         log('WARNING: %d closure modules had no source file: %s'
@@ -226,21 +331,24 @@ def compile_closure(game_dir):
     return count
 
 
-def write_embedded_files_module(game_dir, version):
+def write_embedded_files_module(game_dir, version, stage_dir):
     """Generate poc_client_files exactly like the Nuitka build does, but
-    ship it sourceless.  Returns (game file keys, panda prc names)."""
+    staged outside the source checkout and shipped sourceless.
+    Returns (game file keys, panda prc names)."""
     import nuitka_build
     args = SimpleNamespace(version=version, python=sys.executable,
                            resources_dir=None)
     game, panda = nuitka_build.embedded_files(args)
-    generated = nuitka_build.EMBEDDED_MODULE
-    try:
-        nuitka_build.write_embedded_module(args)
-        dest = os.path.join(game_dir, 'poc_client_files.pyc')
-        py_compile.compile(generated, cfile=dest, doraise=True, optimize=0)
-    finally:
-        if os.path.exists(generated):
-            os.unlink(generated)
+    generated = os.path.join(stage_dir, 'poc_client_files.py')
+    # write_embedded_module writes to nuitka_build.EMBEDDED_MODULE;
+    # retarget it into the bundle staging area so the source checkout
+    # is never written to.
+    nuitka_build.EMBEDDED_MODULE = generated
+    nuitka_build.write_embedded_module(args)
+    dest = os.path.join(game_dir, 'poc_client_files.pyc')
+    py_compile.compile(generated, cfile=dest, dfile='poc_client_files.py',
+                       doraise=True, optimize=0,
+                       invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
     return sorted(game), [name for name, _path in panda]
 
 
@@ -249,8 +357,18 @@ LAUNCHER = """#!/bin/sh
 # interpreter on the sourceless client entry point.  argv[0] reaching
 # Python is <bundle>/game/client_main.pyc, whose directory is the game
 # folder client_main.find_game_dir() looks for the embedded files in.
+# The environment is sanitised first: an outer PYTHONPATH/PYTHONHOME
+# must never shadow the bundled stdlib/site-packages or the game code,
+# user site-packages are disabled, and no new __pycache__ is written
+# into the install tree.  (Python's -I isolated flag is deliberately
+# not used: it also removes the script directory from sys.path, which
+# the top-level `import poc_client_files` in client_main relies on;
+# PYTHONPATH is therefore pinned to the bundle's game dir instead.)
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-exec "$DIR/python/bin/python3.12" "$DIR/game/client_main.pyc" "$@"
+exec env -u PYTHONHOME -u PYTHONSTARTUP -u PYTHONUSERBASE \\
+    -u PYTHONEXECUTABLE -u PYTHONSAFEPATH \\
+    PYTHONPATH="$DIR/game" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \\
+    "$DIR/python/bin/python3.12" "$DIR/game/client_main.pyc" "$@"
 """
 
 
@@ -262,8 +380,15 @@ def main(argv=None):
     ap.add_argument('--pbs-sha256', default=PINNED_PBS_SHA256,
                     help='expected SHA-256 of the PBS tarball '
                          '(default: pinned CPython 3.12.16 stripped)')
-    ap.add_argument('--venv-site-packages', required=True,
-                    help='site-packages of a venv with panda3d installed')
+    ap.add_argument('--deps-mode', choices=('download', 'copy'),
+                    default='download',
+                    help='download: fetch hash-pinned wheels (default); '
+                         'copy: copy from --venv-site-packages (unverified)')
+    ap.add_argument('--wheel-cache', default='/tmp/poc-pbs-wheel-cache',
+                    help='directory caching hash-verified wheels')
+    ap.add_argument('--venv-site-packages',
+                    help='site-packages of a venv with panda3d installed '
+                         '(required only for --deps-mode=copy)')
     ap.add_argument('--expect-panda3d', default='1.10.16',
                     help='expected panda3d version in the source venv')
     ap.add_argument('--version', default='0.0.0-pbs-exp',
@@ -284,12 +409,27 @@ def main(argv=None):
         raise SystemExit('PBS tarball SHA-256 mismatch:\n  got      %s\n'
                          '  expected %s' % (digest, args.pbs_sha256))
 
-    versions = dependency_versions(args.venv_site_packages)
     deps = [d.strip() for d in args.deps.split(',') if d.strip()]
-    have_panda = versions.get('panda3d')
-    if have_panda != args.expect_panda3d:
-        raise SystemExit('expected panda3d %s in source venv, found %r'
-                         % (args.expect_panda3d, have_panda))
+    if args.deps_mode == 'download':
+        versions = {name: ver for name, (ver, _f, _s, _u)
+                    in PINNED_WHEELS.items()}
+        versions['direct'] = versions['panda3d']
+        versions['pandac'] = versions['panda3d']
+        if versions['panda3d'] != args.expect_panda3d:
+            raise SystemExit('pinned panda3d %s != expected %s'
+                             % (versions['panda3d'], args.expect_panda3d))
+    else:
+        if not args.venv_site_packages:
+            raise SystemExit('--deps-mode=copy requires '
+                             '--venv-site-packages')
+        log('WARNING: copying dependencies from %s without hash '
+            'verification (lock file not enforced in copy mode)'
+            % args.venv_site_packages)
+        versions = dependency_versions(args.venv_site_packages)
+        have_panda = versions.get('panda3d')
+        if have_panda != args.expect_panda3d:
+            raise SystemExit('expected panda3d %s in source venv, found %r'
+                             % (args.expect_panda3d, have_panda))
     log('dependency versions: %s'
         % ', '.join('%s==%s' % (d, dep_version(versions, d))
                     for d in deps))
@@ -309,31 +449,64 @@ def main(argv=None):
 
     prune(out)
 
-    log('copying runtime dependencies')
-    site = args.venv_site_packages
     dest_site = os.path.join(out, 'python', 'lib', 'python3.12',
                              'site-packages')
     os.makedirs(dest_site, exist_ok=True)
-    for pkg in deps:
-        src = os.path.join(site, pkg)
-        if not os.path.isdir(src):
-            raise SystemExit('dependency package not found: %s' % src)
-        shutil.copytree(src, os.path.join(dest_site, pkg),
-                        ignore=shutil.ignore_patterns('__pycache__'))
+    if args.deps_mode == 'download':
+        log('installing hash-verified pinned wheels')
+        for _name, wheel in fetch_pinned_wheels(args.wheel_cache).items():
+            with zipfile.ZipFile(wheel) as zf:
+                zf.extractall(dest_site)
+    else:
+        log('copying runtime dependencies')
+        site = args.venv_site_packages
+        for pkg in deps:
+            src = os.path.join(site, pkg)
+            if not os.path.isdir(src):
+                raise SystemExit('dependency package not found: %s' % src)
+            shutil.copytree(src, os.path.join(dest_site, pkg),
+                            ignore=shutil.ignore_patterns('__pycache__'))
     # pandac/input is build tooling; the runtime only needs the shim.
     pandac_input = os.path.join(dest_site, 'pandac', 'input')
     if os.path.isdir(pandac_input):
         shutil.rmtree(pandac_input)
+    # Build-time tooling shipped inside the panda3d wheel but never
+    # imported by the client at runtime.
+    for junk in ('panda3d_tools', 'deploy_libs'):
+        p = os.path.join(dest_site, junk)
+        if os.path.isdir(p):
+            shutil.rmtree(p)
+    # Precompile dependency + stdlib bytecode deterministically: the
+    # launcher runs with PYTHONDONTWRITEBYTECODE=1 (install tree stays
+    # pristine and update manifests see no runtime-generated files),
+    # so shipped __pycache__ is what keeps startup fast on every run.
+    log('precompiling dependency and stdlib bytecode')
+    compile_python_tree(dest_site, dest_site)
+    stdlib = os.path.dirname(dest_site)
+    compile_python_tree(stdlib, stdlib, skip={'site-packages'})
 
     log('compiling game closure to sourceless .pyc')
     compile_closure(game_dir)
     py_compile.compile(os.path.join(BUILD_DIR, 'client_main.py'),
                        cfile=os.path.join(game_dir, 'client_main.pyc'),
-                       doraise=True, optimize=0)
+                       dfile='build/client_main.py',
+                       doraise=True, optimize=0,
+                       invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
 
     log('generating embedded release files (config allowlist + dc)')
-    embedded_keys, panda_prc = write_embedded_files_module(
-        game_dir, args.version)
+    stage_dir = os.path.join(out, '.embedded-stage')
+    os.makedirs(stage_dir)
+    embedded_before = os.path.exists(
+        os.path.join(BUILD_DIR, 'poc_client_files.py'))
+    try:
+        embedded_keys, panda_prc = write_embedded_files_module(
+            game_dir, args.version, stage_dir)
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+    if not embedded_before and os.path.exists(
+            os.path.join(BUILD_DIR, 'poc_client_files.py')):
+        raise SystemExit('embedded generation leaked into the source '
+                         'checkout: build/poc_client_files.py')
 
     import nuitka_build
     nuitka_build.lay_out_game_dir(game_dir, None)
@@ -350,6 +523,7 @@ def main(argv=None):
         'pbs': {'tarball_sha256': digest,
                 'python': '3.12.16 (install_only_stripped, pinned)'},
         'dependencies': {d.lower(): dep_version(versions, d) for d in deps},
+        'deps_mode': args.deps_mode,
         'embedded_game_files': embedded_keys,
         'embedded_panda_prc': panda_prc,
         'poc_client_files_sha256': sha256_file(

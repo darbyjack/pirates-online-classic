@@ -304,6 +304,67 @@ launcher or macOS signing yet (Linux-only experiment); dependency
 hashes at build time; gameplay/frame-time equivalence remains
 unmeasured (graphical client required) and is not claimed.
 
+## Iteration 3 (production feasibility, PBS only)
+
+- **Fail-closed release detection.** `client_main` now refuses to
+  start (clean message + exit 1, before any fallback to loose files)
+  when a packaged build's embedded module is present but unimportable
+  (corrupt/truncated — guarded against all exception types, not just
+  `ImportError`), or when its payload is incomplete/invalid (missing
+  any of the six allowlisted game files, empty values, no
+  `CLIENT_VERSION`, or no Panda PRC). Both variants were probed on
+  copies of the bundle: truncated `poc_client_files.pyc` and a stub
+  module returning `{}` files both fail closed; the intact bundle
+  passes. A leftover generated `poc_client_files.py` in a source
+  checkout no longer flips dev runs to release mode: non-compiled
+  embedded mode additionally requires the sourceless `.pyc` file
+  (source suites pass with the leftover present).
+- **Runtime isolation.** The launcher sanitises the environment
+  (`env -u PYTHONHOME/PYTHONSTARTUP/PYTHONUSERBASE/PYTHONEXECUTABLE/
+  PYTHONSAFEPATH`, pins `PYTHONPATH` to the bundle's `game/`, sets
+  `PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1`). Proven with a
+  hostile environment (shadow `json.py`, bogus `PYTHONHOME`/
+  `PYTHONSTARTUP`): bundle startup passes while a direct interpreter
+  call under the same env fails. `-I` is deliberately not used — it
+  removes the script directory that the top-level
+  `import poc_client_files` relies on.
+- **Generation outside the checkout.** Embedded-module generation is
+  retargeted into `<out>/.embedded-stage/` (cleaned up afterwards);
+  the builder asserts `build/poc_client_files.py` was not created in
+  the source tree. All other writes already went to `--out`.
+- **Deterministic bytecode.** Game/client/embedded `.pyc` are compiled
+  hash-based (`CHECKED_HASH`, no source mtimes) with repo-relative
+  `co_filename`s. Verified: building from a second checkout at a
+  different path produces **byte-identical hashes for all 1432 game
+  `.pyc`** (including `poc_client_files.pyc`). Dependency/stdlib
+  precompiled caches use the same mode.
+- **Hash-verified dependency locking.** Default mode downloads seven
+  pinned wheels (exact filename + SHA-256 + URL table in the builder),
+  verifies each before unpacking, caches by hash; `manifest.json`
+  records versions and `deps_mode`. Copy-from-venv remains only as an
+  explicitly warned, unverified fallback.
+- **Pruning follow-through.** Wheel-installed `panda3d_tools` (29 MB)
+  and `deploy_libs` (7.7 MB) are pruned at build time; stdlib+deps are
+  precompiled at build time so the no-write launcher still starts in
+  ~640 ms (was 895 ms before stdlib precompilation, 630 ms in v2 when
+  runtime writes were allowed). Code-only size: 73.1 MB gz.
+- **Clean Ubuntu 22.04.** In a stock `ubuntu:22.04` Docker container
+  (+ `ca-certificates` only), with `env -i`: `--check-startup` passes
+  (embedded release.env live: server from embedded config) and an
+  HTTPS GET returns 200 with verification. No other packages needed
+  (the base image already carries libstdc++).
+- **Manual-comparison builds prepared.** Full Nuitka linux build
+  (clang, `--lto=no`, jobs=12, version 1.0.0.0, same resources) and
+  the PBS bundle (same version string) side by side under
+  `/tmp/altpkg/manual-compare/`, both passing `--check-startup`;
+  tarballs `nuitka-manual.tar.gz` (284 MB, sha256 `a378dd77…`) and
+  `pbs-manual.tar.gz` (280 MB, sha256 `161718d1…`) — near-identical
+  totals because the common 214 MB resources dominate. Nuitka's
+  single binary is 120 MB; its build started from the same tree
+  before the final corrupt-guard refinements (happy-path identical).
+  Instructions: `MANUAL-COMPARE.md`. Gameplay equivalence remains
+  unmeasured until a human runs it.
+
 ## Remaining risks / not measured
 
 - Frame times, visual island loading, real login/auth against a server,
@@ -311,7 +372,8 @@ unmeasured (graphical client required) and is not claimed.
   testing — **not measured here** and not claimed.
 - macOS/Windows builds for A and B: feasibility assessed from official
   platform/wheel availability, not executed (Linux-only experiment).
-- B bundle size after aggressive stdlib pruning; A `_ssl` behaviour on
-  a machine without system OpenSSL 3; both unmeasured.
+- A `_ssl` behaviour on a machine without system OpenSSL 3: unmeasured
+  (B needs no system OpenSSL — statically linked, verified in clean
+  Ubuntu 22.04).
 - All measurements are single-machine, single-run medians of 3 for
   startup; build times include warm download caches where noted.
