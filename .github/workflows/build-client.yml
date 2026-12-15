@@ -71,6 +71,13 @@ jobs:
           # so build on the oldest Ubuntu GitHub still offers
           - os: linux
             runner: ubuntu-22.04
+            # GCC takes ~1.5-1.75x longer than Clang to compile the C Nuitka
+            # generates (measured cold: 20m01s of GCC compile vs 11m27s for
+            # clang-cl on Windows for the same files).  --lto=no pins the
+            # behaviour CI already effectively has (auto resolves to no LTO
+            # with this Python, links take seconds) and keeps Clang from
+            # spending minutes in an LTO link.
+            nuitka-args: --nuitka-arg=--clang --nuitka-arg=--lto=no
 
     steps:
       - uses: actions/checkout@v4
@@ -135,7 +142,7 @@ jobs:
         if: matrix.os == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y patchelf ccache
+          sudo apt-get install -y patchelf ccache clang
 
       - name: Set up MSVC
         if: matrix.os == 'windows'
@@ -170,6 +177,7 @@ jobs:
             case "${{ matrix.os }}" in
               linux)
                 probe gcc --version
+                probe clang --version
                 probe ldd --version
                 ;;
               macos)

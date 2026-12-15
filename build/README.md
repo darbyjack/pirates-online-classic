@@ -41,7 +41,11 @@ Build each OS on that OS: Nuitka can't cross-compile.
   - macOS: Xcode Command Line Tools (`xcode-select --install`), clang.
   - Linux: gcc, plus `patchelf` (required for standalone builds) and
     optionally `ccache`. Build on the oldest distro you support: the binary
-    needs a glibc at least as new as the build machine's.
+    needs a glibc at least as new as the build machine's. CI builds Linux
+    with Clang (`--nuitka-arg=--clang --nuitka-arg=--lto=no`, see the
+    workflow) because GCC takes roughly 1.5× longer to compile the C Nuitka
+    generates; a local GCC build produces the same kind of binary, just
+    slower.
 - **libotp/** in the checkout (it's tracked in git); the client imports it.
 - **The resources checkout** (`../resources`) if you bundle resources.
 
