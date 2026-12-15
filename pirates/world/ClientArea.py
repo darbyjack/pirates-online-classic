@@ -1141,7 +1141,6 @@ class ClientArea(DirectObject):
             for currGrid in self.GridLOD:
                 self.flattenGridNode(currGrid)
                 gridNode = self.GridLOD[currGrid].gridNode
-                gridNode.flattenStrong()
                 gridNode.reparentTo(self.staticGridRoot)
                 firstCollNode = gridNode.find('**/+CollisionNode')
                 if not firstCollNode.isEmpty():
