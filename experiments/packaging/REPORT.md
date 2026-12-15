@@ -207,6 +207,103 @@ auto-enumerate dynamic modules from `collect_modules` into
 builds; evaluate `bdist_apps` installers + Panda's patch system for
 updates; decide config/dc embedding.
 
+## Iteration 2 (PBS focus): release-configuration embedding, pinning, pruning, updates
+
+Hardening pass on candidate B only (Panda/selective-native experiments
+not expanded). Code changes are confined to this experiment branch:
+`build/client_main.py` (embedded-mode detection + signature fallback),
+`build/nuitka_build.py` (generated-module `EMBEDDED` marker), and the
+builder.
+
+**Release configuration allowlist & embedding.** The builder no longer
+copies loose `config/*.prc`. It reuses the Nuitka build's own
+generation (`nuitka_build.write_embedded_module` over
+`CONFIG_FILES` + `DC_FILES` + `PANDA_PRC_FILES`) and ships the result
+sourceless as `game/poc_client_files.pyc`. Embedded game files are
+exactly: `config/general.prc`, `config/performance.prc`,
+`config/dev.prc` (from `build/release.prc`), `config/release.env`,
+`astron/dclass/otp.dc`, `astron/dclass/pirates.dc`. Verified by
+inspection of the bundle: no `server.prc`, no `production.prc`, no
+loose `config/` directory at all, and no development credentials.
+
+**Release behaviour independent of `__compiled__`.** `embedded_files()`
+now also activates when the generated module carries `EMBEDDED = True`
+(written by `write_embedded_module`), and `is_release()` is defined as
+"carrying embedded files" instead of the Nuitka-only marker. Measured
+in the bundle with a clean environment (`env -i`, bundle interpreter
+directly): embedded files present with exactly the six allowlisted
+keys; `is_release()` true; username-only auth rejected, username+token
+accepted (release requires both); crash reporting installs its hook
+with the embedded `CLIENT_VERSION`; `executable_signature()` returns a
+stable 64-hex digest over the bundled interpreter plus
+`client_main.pyc`/`poc_client_files.pyc` in non-compiled mode (the
+server only logs signatures — see `client_main` docstring — but note
+the value population changes vs Nuitka and does not cover arbitrary
+game-module edits). Source-checkout behaviour is unchanged: the
+existing `test_build_client_startup` + `test_make_update` suites pass
+(12 tests, 2 env-dependent skips) and a source `--check-startup` still
+passes. Residual hazard: a leftover generated `build/poc_client_files.py`
+in a developer checkout would flip source runs into release mode; the
+builder deletes the generated source after compiling it, and fresh CI
+checkouts never have it.
+
+**Pinning & verification.** The builder requires the PBS tarball's
+SHA-256 to match a pinned constant by default (stripped CPython
+3.12.16 `20261215`, `482ab7e3…04609aad`; downloads are 31 MB stripped
+vs 59.8 MB unstripped) and refuses to extract on mismatch. It records
+dependency versions in `manifest.json` (panda3d/direct/pandac 1.10.16 —
+the latter two ship inside the panda3d wheel — requests 2.34.2,
+urllib3 2.8.1, certifi 2026.11.20, idna 3.22, charset-normalizer 3.5.3,
+semidbm 0.5.1) and asserts the panda3d version. Dependencies are still
+copied from a prepared venv rather than downloaded by the builder;
+a production version should vendor pinned wheels with hashes.
+
+**Safe pruning (359 MB → 229 MB code unpacked; python tree 328 MB →
+198 MB).** Using the stripped PBS tarball plus pruning: pip/ensurepip,
+idle/test/turtledemo, tkinter + Tcl/Tk libs, lib2to3, pydoc_data, venv,
+C headers, `pandac/input` build tools, shipped `__pycache__`, and
+`libp3assimp` (already excluded by the Nuitka baseline as unused).
+Code-only compressed size fell 109.8 MB → **73.1 MB** (gz). Every
+pruned item was validated by re-running `--check-startup`, the mini
+benchmark, the packaged-startup test, and an HTTPS probe. Tkinter's
+only game importers are dev tools the baseline already `nofollow`s.
+Remaining bulk is irreducible runtime weight also present in the
+baseline: Panda native libs (~110 MB in site-packages) and the CPython
+binary/stdlib.
+
+**Native completeness & HTTPS (clean environment).** `ldd` over every
+`.so` in the bundle: zero "not found" entries (contrast candidate A,
+whose walker misses libssl/libcrypto). PBS links `_ssl` statically
+(OpenSSL 3.5.10): an `env -i` run with only the bundle interpreter
+fetched `https://pypi.org/` with certificate verification (HTTP 200).
+`PandaSystem.getVersionString()` reports 1.10.16 in the same clean env.
+
+**Incremental launcher updates (existing tooling).** Using the repo's
+own `build/make_update.py` (per-file bz2 packs + sha256 manifest) on
+two bundles differing by one module (`QuestDB.py` comment edit →
+rebuilt `QuestDB.pyc`): 4513 files per manifest, exactly one changed
+entry, **incremental payload 79,712 bytes** vs 283 MB full pack /
+451 MB unpacked. A config change touches only `poc_client_files.pyc`
+in this layout. By contrast any code change in a single-binary
+architecture replaces the whole binary (Panda stub exe alone is 30 MB
+raw; even the 225-module Nuitka mini binary is 22 MB raw).
+`make_update` itself took ~36 s per full bundle (bz2-9 over all files)
+— build-side cost, not player-side.
+
+**Tests re-run.** Packaged-startup harness against the v2 launcher:
+OK (0.64 s). Full `--check-startup`: OK (~630 ms warm). Source suites:
+12 OK / 2 skipped. Mini entry fingerprints unchanged.
+
+**Remaining limitations of B.** Weakest code protection of the three
+candidates (sourceless `.pyc`, no embedded-config advantage beyond
+the allowlist serving now implemented — config/dc are served from
+memory exactly as in Nuitka, but the `.pyc` extracting them is plain);
+signature semantics differ from Nuitka (see above); no Windows stub
+launcher or macOS signing yet (Linux-only experiment); dependency
+*download* pinning is by version+manifest, not yet by vendored wheel
+hashes at build time; gameplay/frame-time equivalence remains
+unmeasured (graphical client required) and is not claimed.
+
 ## Remaining risks / not measured
 
 - Frame times, visual island loading, real login/auth against a server,

@@ -54,16 +54,20 @@ PANDA_PRC_ENVVARS = ('PANDA_PRC_DIR', 'PRC_DIR', 'PANDA_PRC_PATH', 'PRC_PATH',
 def embedded_files():
     """The compiled client carries it's config and dc files rather than
     reading them from disk, where anyone could change them."""
-    if poc_client_files is not None and '__compiled__' in globals():
+    if poc_client_files is not None and (
+            '__compiled__' in globals()
+            or getattr(poc_client_files, 'EMBEDDED', False)):
         return poc_client_files
     return None
 
 
 def is_release():
-    """True only for a Nuitka-compiled release build.  The anti-debug and
-    integrity measures below are off for a source checkout (they would get in
-    a developer's way, and there is nothing to protect there)."""
-    return '__compiled__' in globals()
+    """True only for a release build carrying its embedded files (a
+    Nuitka-compiled client, or another packaged build that bundles
+    poc_client_files).  The anti-debug and integrity measures below are
+    off for a source checkout (they would get in a developer's way, and
+    there is nothing to protect there)."""
+    return embedded_files() is not None
 
 
 def apply_anti_debug():
@@ -117,6 +121,19 @@ def executable_signature():
         with open(path, 'rb') as f:
             for chunk in iter(lambda: f.read(1 << 20), b''):
                 h.update(chunk)
+        if '__compiled__' not in globals():
+            # Packaged but not compiled (e.g. a CPython bundle): the
+            # interpreter binary is identical across game updates, so
+            # also hash the entry point and the embedded release files
+            # this build ships.  Still only a tripwire (see above).
+            here = os.path.dirname(os.path.abspath(
+                globals().get('__file__') or sys.argv[0]))
+            for name in ('client_main.pyc', 'poc_client_files.pyc'):
+                extra = os.path.join(here, name)
+                if os.path.isfile(extra):
+                    with open(extra, 'rb') as f:
+                        for chunk in iter(lambda: f.read(1 << 20), b''):
+                            h.update(chunk)
         return h.hexdigest()
     except Exception:
         return None
