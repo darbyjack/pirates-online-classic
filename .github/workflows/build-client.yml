@@ -23,6 +23,15 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same branch supersedes the build still running for the
+# previous commit, so cancel it instead of letting every merge queue its own
+# full three-OS build (the scarce macOS runners in particular then spend
+# their queue time on builds nobody will use).  Tags never cancel: a release
+# build always runs to completion.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
 env:
   NUITKA_CACHE_DIR: ${{ github.workspace }}/.nuitka-cache
 
@@ -139,14 +148,58 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-build.txt
 
+      # The compiler cache inside .nuitka-cache is keyed (by ccache/clcache)
+      # on the compiler, its flags and the Python ABI, so a cache restored
+      # from a different toolchain than the runner's is worthless: GitHub
+      # rolls new runner images out gradually, and during each rollout some
+      # runners have the old compiler and some the new one.  Scope the
+      # Actions cache key to a fingerprint of this runner's actual toolchain
+      # (compiler + SDK + Python) so every runner restores the cache its own
+      # compiler produced, whichever image it happens to be on.  The first
+      # build on a new toolchain still compiles everything -- the scope only
+      # stops useless restores and cohort mix-ups, it does not weaken the
+      # cache's own integrity checks.
+      - name: Fingerprint the build toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          set -uo pipefail
+          probe() { "$@" 2>/dev/null | head -n 2 || true; }
+          {
+            python --version 2>/dev/null || true
+            case "${{ matrix.os }}" in
+              linux)
+                probe gcc --version
+                probe ldd --version
+                ;;
+              macos)
+                probe clang --version
+                probe xcodebuild -version
+                ;;
+              windows)
+                probe clang-cl --version
+                # `cl` with no arguments prints its version banner, then usage
+                cl 2>&1 | head -n 2 || true
+                ls "/c/Program Files (x86)/Windows Kits/10/Lib" 2>/dev/null | tail -n 1 || true
+                ;;
+            esac
+          } | tee toolchain-fingerprint.txt
+          if command -v sha256sum >/dev/null; then
+            hash=$(sha256sum toolchain-fingerprint.txt | awk '{print substr($1, 1, 16)}')
+          else
+            hash=$(shasum -a 256 toolchain-fingerprint.txt | awk '{print substr($1, 1, 16)}')
+          fi
+          echo "compiler=$hash" >> "$GITHUB_OUTPUT"
+          echo "Toolchain fingerprint: $hash"
+
       # Nuitka keeps compiled C objects (and the downloads it makes) in its
       # cache folder, which makes every build after the first much faster
       - uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.nuitka-cache
-          key: nuitka-${{ matrix.os }}-${{ hashFiles('requirements-build.txt') }}-${{ github.sha }}
+          key: nuitka-${{ matrix.os }}-${{ steps.toolchain.outputs.compiler }}-${{ hashFiles('requirements-build.txt') }}-${{ github.sha }}
           restore-keys: |
-            nuitka-${{ matrix.os }}-${{ hashFiles('requirements-build.txt') }}-
+            nuitka-${{ matrix.os }}-${{ steps.toolchain.outputs.compiler }}-${{ hashFiles('requirements-build.txt') }}-
 
       - name: Check the build
         run: python build/nuitka_build.py --dry-run --version ${{ steps.version.outputs.version }} --resources-dir resources
@@ -176,8 +229,10 @@ jobs:
       - name: Build
         shell: bash
         run: |
+          # No --jobs: nuitka_build.py defaults to the runner's CPU count
+          # (4 on windows-2022/ubuntu-22.04, fewer on the macOS runners, where
+          # --jobs 4 oversubscribed the machine).
           args=(--version "${{ steps.version.outputs.version }}"
-                --jobs 4
                 --resources-dir "$GITHUB_WORKSPACE/resources"
                 --nuitka-arg=--assume-yes-for-downloads)
           if [[ -n "${{ matrix.nuitka-args }}" ]]; then

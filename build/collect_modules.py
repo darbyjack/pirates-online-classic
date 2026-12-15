@@ -56,6 +56,23 @@ ENTRY_MODULE = 'pirates.piratesbase.PiratesStart'
 # of compiling it to C.
 WORLD_DATA_PACKAGE = 'pirates.leveleditor.worldData'
 
+# Individual data modules that are included as bytecode instead of being
+# compiled to C, for the same reason as worldData below: they are mostly
+# large literal data (QuestDB builds ~1,300 QuestDNA objects, NPCList holds
+# ~600 NPC dicts) whose generated C is a single translation unit that takes
+# many minutes and gigabytes of RAM to compile, while executing the same
+# import-time code as bytecode costs a fraction of a second.  The classes
+# they construct (QuestDNA, HumanDNA methods used as dict keys) stay
+# compiled; only these two modules' own code ships as bytecode, exactly
+# like the ~20 MB of worldData the client already ships that way.  Bytecode
+# is easier to extract than compiled C, but Nuitka embeds string constants
+# plainly either way and the server never trusts the client (see the
+# hardening notes in build/README.md), so this changes no security boundary.
+BYTECODE_MODULES = (
+    'pirates.quest.QuestDB',
+    'pirates.leveleditor.NPCList',
+)
+
 # The two worldData helpers exec a module named on the command line; they are
 # level editor tools, not client code.
 WORLD_DATA_SKIP = (
@@ -412,6 +429,7 @@ def collect(root=REPO_ROOT):
         'direct_dynamic': DIRECT_DYNAMIC,
         'extra_dynamic': EXTRA_DYNAMIC,
         'world_data_modules': world_data,
+        'bytecode_modules': list(BYTECODE_MODULES),
         'client_closure': sorted(client),
         'server_named_in_client': pulled_by,
         'excluded_server_modules': excluded,
@@ -439,6 +457,8 @@ def nuitka_flags(info):
         flags.append('--include-package=' + p)
     for p in info['bytecode_packages']:
         flags.append('--noinclude-custom-mode=%s:bytecode' % p)
+    for m in info.get('bytecode_modules', ()):
+        flags.append('--noinclude-custom-mode=%s:bytecode' % m)
     for m in info['nofollow']:
         flags.append('--nofollow-import-to=' + m)
     return flags
@@ -555,6 +575,7 @@ def main(argv=None):
     print('  localizer modules:         %s' % ', '.join(info['localizer_modules']))
     print('  panda dynamic imports:     %s' % ', '.join(info['direct_dynamic']))
     print('worldData modules (bytecode): %d' % c['world_data'])
+    print('data modules (bytecode):      %s' % ', '.join(info.get('bytecode_modules', ())))
     print('Server modules excluded:     %d' % c['excluded_server'])
     print('Unreferenced modules:        %d (not reached from the client; Nuitka leaves them out)' % c['unreferenced'])
     print('Third-party imports reached by the client:')

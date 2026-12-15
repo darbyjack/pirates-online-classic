@@ -281,6 +281,19 @@ very long time and a lot of memory for no speed gain, so
 `--noinclude-custom-mode=pirates.leveleditor.worldData:bytecode` includes it
 as bytecode. `dataToText*` (level editor tools) are left out.
 
+Two more data modules ship as bytecode for the same reason:
+`pirates.quest.QuestDB` (a ~340 KB module that constructs ~1,300 `QuestDNA`
+objects at import) and `pirates.leveleditor.NPCList` (a ~650 KB module whose
+dict keys are `HumanDNA` methods). Their generated C is a single translation
+unit each that took 13–26 minutes and several GB of RAM to compile on a cache
+miss — most of a cold build — while importing them from bytecode takes well
+under a second, the same code running either way (the classes and objects
+they build stay compiled; only these two modules' own code is bytecode, like
+worldData already was). Bytecode is easier to extract than compiled C, but
+the client was never trusted either way (see [Hardening the
+client](#hardening-the-client)), and string constants are plainly embedded
+in a compiled binary too.
+
 Other dynamic code, checked and needing nothing extra:
 `eval`/`exec` on data (WorldCreatorBase, QuestParser `PLocalizer.*`,
 ShipModel, HumanDNA, AvatarTypes, Flag), `.spf` files exec'd by SeaPatch,
@@ -386,7 +399,16 @@ modules pick their resource path under `if __debug__`, and the magic words and
 - **Build time and memory**: about 1,100 game modules plus Panda's `direct`
   compile to C. Expect a long first build and several GB of RAM; lower
   `--jobs` if the compiler runs out of memory. `ccache` (Linux/macOS) or
-  `clcache` speeds up rebuilds.
+  `clcache` speeds up rebuilds, but both key their entries on the compiler
+  and Python version, so a runner image update (new compiler) means one
+  slow build before the cache is warm again. In CI the Actions cache key is
+  scoped to a fingerprint of the runner's compiler/SDK/Python for exactly
+  this reason: during the gradual image rollout, half the runners have the
+  old compiler and half the new one, and an unscoped restore-keys prefix
+  hands each runner whichever cache was saved last, hit or miss. A newer
+  push to a branch also cancels its still-running branch build, so a burst
+  of merges does not queue a full three-OS build per merge (tags never
+  cancel).
 - `pirates.leveleditor.worldData.spawningTestIsle` fails to import
   (`NameError: Point3`): a broken test island, and harmless unless loaded.
 - `importlib.reload(CutsceneData)` (cutscene dev path) can't reload a
