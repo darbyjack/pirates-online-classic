@@ -279,11 +279,12 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
     # frame-time probe (stalls after loadZoneLevel returns).
     def _logIslandChildCounts(self, tag):
         try:
-            self.notify.info('[island-load-timing] %s island=%s children island=%d grid=%d largeHigh=%d largeLow=%d anim=%d' % (
+            gridNames = ','.join([child.getName() for child in list(self.staticGridRoot.get_children())[:8]])
+            self.notify.info('[island-load-timing] %s island=%s children island=%d grid=%d largeHigh=%d largeLow=%d anim=%d gridSample=%s' % (
                 tag, getattr(self, 'name', '<unnamed>'),
                 len(self.get_children()), len(self.staticGridRoot.get_children()),
                 len(self.largeObjectsHigh.get_children()), len(self.largeObjectsLow.get_children()),
-                len(self.animNode.get_children())))
+                len(self.animNode.get_children()), gridNames))
         except Exception:
             pass
 
@@ -300,7 +301,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
     def _startIslandLoadProbe(self):
         self._stopIslandLoadProbe()
-        self._islandLoadProbeState = {'frames': 0, 'maxMs': 0.0, 'totalMs': 0.0, 'last': time.time()}
+        self._islandLoadProbeState = {'frames': 0, 'maxMs': 0.0, 'totalMs': 0.0, 'last': time.time(), 'slow': [], 'slowCount': 0}
         base.taskMgr.add(self._islandLoadProbeTask, self._islandLoadProbeName())
 
     def _islandLoadProbeTask(self, task):
@@ -315,11 +316,16 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         state['totalMs'] += dtMs
         if dtMs > state['maxMs']:
             state['maxMs'] = dtMs
+        if dtMs > 50.0:
+            state['slowCount'] += 1
+            if len(state['slow']) < 50:
+                state['slow'].append((state['frames'], round(dtMs)))
 
         if state['frames'] >= 240:
-            self.notify.info('[island-load-timing] post-load probe island=%s doId=%s frames=%d maxFrameMs=%.1f avgFrameMs=%.1f' % (
+            self.notify.info('[island-load-timing] post-load probe island=%s doId=%s frames=%d maxFrameMs=%.1f avgFrameMs=%.1f slowFrames=%d slowest=%s' % (
                 getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'),
-                state['frames'], state['maxMs'], state['totalMs'] / state['frames']))
+                state['frames'], state['maxMs'], state['totalMs'] / state['frames'],
+                state['slowCount'], state['slow'][:10]))
             self._islandLoadProbeState = None
             return Task.done
 
@@ -1128,12 +1134,16 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                     self._timedIslandCall('retrieveAnimChunk', '-', self._retrieveAnimChunk)
                 else:
                     self._timedIslandCall('buildCacheData', '-', self.buildCacheData)
+        _holidayTiming = self._islandLoadTimingEnabled()
+        _holidayStart = time.time() if _holidayTiming else None
         holidayObjects = self.findAllMatches('**/=Holiday;+s')
         if holidayObjects.getNumPaths():
             self.accept('HolidayStarted', self.unstashHolidayObjects)
             self.accept('HolidayEnded', self.stashHolidayObjects)
 
         holidayObjects.stash()
+        if _holidayTiming:
+            self.notify.info('[island-load-timing] retrieveHolidayScan island=%s paths=%d %.1fms' % (getattr(self, 'name', '<unnamed>'), holidayObjects.getNumPaths(), (time.time() - _holidayStart) * 1000.0))
 
     # Cache-hit retrieve chunks, split out of retrieveCacheData so each
     # subgraph copy can be timed (and later deferred) independently.
