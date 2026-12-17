@@ -428,10 +428,10 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         start = time.time()
         while pending and (time.time() - start) * 1000.0 < 8.0:
             kind = pending.pop(0)
+            chunkStart = time.time()
             record = self._ensureIslandCacheRecord(kind)
             if record is None:
                 continue
-            chunkStart = time.time()
             try:
                 record.getData()
             except Exception:
