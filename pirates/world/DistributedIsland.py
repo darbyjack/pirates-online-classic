@@ -458,7 +458,19 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             prefetched = getattr(self, '_prefetchedCacheData', None)
             if prefetched and kind in prefetched:
                 return True
+        if record is None:
+            return False
         return record.hasData()
+
+    def _islandCacheRecordForRetrieve(self, kind):
+        # retrieveCacheData must not lookup() records whose payloads
+        # were async-prefetched: lookup loads the payload synchronously
+        # from disk, which is exactly the cost prefetch exists to avoid.
+        if self._islandCachePrefetchEnabled():
+            prefetched = getattr(self, '_prefetchedCacheData', None)
+            if prefetched and kind in prefetched:
+                return None
+        return self._getIslandCacheRecord(kind)
 
     def _issueIslandCacheAsyncLoad(self, kind, generation):
         # Returns True if issued to the native async loader, False to
@@ -1393,13 +1405,13 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         else:
             if self._islandCachePrefetchEnabled():
                 self._stopIslandCachePrefetch()
-            coreCache = self._getIslandCacheRecord('core')
+            coreCache = self._islandCacheRecordForRetrieve('core')
             if not self._islandCacheHasData('core', coreCache):
                 self._timedIslandCall('buildCacheData', '-', self.buildCacheData)
             else:
-                gridGeomCache = self._getIslandCacheRecord('grid')
-                largeGeomCache = self._getIslandCacheRecord('large')
-                animCache = self._getIslandCacheRecord('anim')
+                gridGeomCache = self._islandCacheRecordForRetrieve('grid')
+                largeGeomCache = self._islandCacheRecordForRetrieve('large')
+                animCache = self._islandCacheRecordForRetrieve('anim')
                 if _precheckTiming:
                     self.notify.info('[island-load-timing] retrievePrecheck island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _precheckStart) * 1000.0))
                 if self._islandCacheHasData('grid', gridGeomCache) and self._islandCacheHasData('large', largeGeomCache) and self._islandCacheHasData('anim', animCache):
