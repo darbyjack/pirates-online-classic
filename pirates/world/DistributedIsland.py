@@ -155,6 +155,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
     def delete(self):
         self._stopIslandLoadProbe()
+        self._stopIslandReveal()
         self._releaseIslandCacheRecords()
         if getattr(self, 'nametag', None):
             self.nametag.dispose()
@@ -518,7 +519,11 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                 self._islandPrefetchIssueTimes = {}
             self._islandPrefetchIssueTimes[kind] = time.time()
             dst = Filename.fromOsSpecific(os.path.abspath(dstOs))
-            request = base.loader.loadModel(dst, callback=self._islandCachePrefetchCallback, extraArgs=[kind, generation], okMissing=True)
+            # TFPreload: decode texture images on the loader thread now,
+            # instead of on first draw (multi-second frame-2 stall).
+            loaderOptions = LoaderOptions()
+            loaderOptions.setTextureFlags(loaderOptions.getTextureFlags() | LoaderOptions.TFPreload)
+            request = base.loader.loadModel(dst, loaderOptions=loaderOptions, callback=self._islandCachePrefetchCallback, extraArgs=[kind, generation], okMissing=True)
             self._islandPrefetchRequests[kind] = request
             return True
         except Exception:
@@ -622,6 +627,88 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             return Task.done
         return Task.cont
 
+    # Progressive grid-cell reveal (fix/island-approach-freeze): the
+    # first draw of a freshly installed island stalls for seconds in
+    # renderFrame (texture/shader materialization). With prefetch on,
+    # stash grid cells at Level-0 install and unstash nearest-first
+    # over frames (with per-cell prepareScene), bounding per-frame cost.
+    def _islandRevealName(self):
+        return 'islandReveal-%s' % getattr(self, 'doId', '?')
+
+    def _stopIslandReveal(self):
+        pending = getattr(self, '_islandRevealPending', None)
+        if pending is not None:
+            self._islandRevealPending = None
+            for cell in pending:
+                try:
+                    cell.unstash()
+                except Exception:
+                    pass
+            try:
+                base.taskMgr.remove(self._islandRevealName())
+            except Exception:
+                pass
+
+    def _beginIslandReveal(self):
+        if not self._islandCachePrefetchEnabled():
+            return
+        self._stopIslandReveal()
+        try:
+            cells = list(self.staticGridRoot.get_children())
+        except Exception:
+            return
+        if not cells:
+            return
+        try:
+            avatarPos = localAvatar.getPos()
+        except Exception:
+            avatarPos = None
+
+        def _dist2(cell):
+            try:
+                if avatarPos is None:
+                    return 0.0
+                return (cell.getPos(render) - avatarPos).lengthSquared()
+            except Exception:
+                return 0.0
+
+        cells.sort(key=_dist2)
+        for cell in cells:
+            try:
+                cell.stash()
+            except Exception:
+                pass
+        self._islandRevealPending = cells
+        base.taskMgr.add(self._islandRevealTask, self._islandRevealName())
+        if self._islandLoadTimingEnabled():
+            self.notify.info('[island-load-timing] reveal start island=%s cells=%d' % (getattr(self, 'name', '<unnamed>'), len(cells)))
+
+    def _islandRevealTask(self, task):
+        pending = getattr(self, '_islandRevealPending', None)
+        if not pending:
+            return Task.done
+        gsg = None
+        try:
+            if base.win:
+                gsg = base.win.getGsg()
+        except Exception:
+            gsg = None
+        start = time.time()
+        while pending and (time.time() - start) * 1000.0 < 6.0:
+            cell = pending.pop(0)
+            try:
+                if gsg:
+                    cell.prepareScene(gsg)
+                cell.unstash()
+            except Exception:
+                pass
+        if not pending:
+            self._islandRevealPending = None
+            if self._islandLoadTimingEnabled():
+                self.notify.info('[island-load-timing] reveal done island=%s doId=%s' % (getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?')))
+            return Task.done
+        return Task.cont
+
     @report(types=['frameCount', 'args'], dConfigParam=['want-connector-report', 'want-jail-report', 'want-island-report'])
     def loadZoneLevel(self, level):
         _timingStart = time.time() if self._islandLoadTimingEnabled() else None
@@ -631,6 +718,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         if level == 0:
             self.islandObjectsLoaded = True
             self._timedIslandCall('retrieveCacheData', level, self.retrieveCacheData)
+            self._beginIslandReveal()
             self._timedIslandCall('playAnims', level, self.playAnims)
             self._timedIslandCall('loadConnectors', level, self.loadConnectors)
             self._timedIslandCall('listenForLocationSphere', level, self.listenForLocationSphere)
@@ -686,6 +774,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
         if level == 0:
             self.islandObjectsLoaded = False
+            self._stopIslandReveal()
             self._timedIslandCall('handleExitGameArea', level, self.handleExitGameArea)
             self._timedIslandCall('unloadConnectors', level, self.unloadConnectors)
             self._timedIslandCall('cleanupIslandData', level, self.cleanupIslandData)
