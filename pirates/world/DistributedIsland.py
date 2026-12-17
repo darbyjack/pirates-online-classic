@@ -490,6 +490,27 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                 return None
         return self._getIslandCacheRecord(kind)
 
+    def _islandCachePrefetchCanDeferRetrieve(self):
+        """Whether every cache chunk is already loading or ready.
+
+        A spawn can cross Levels 2, 1, and 0 in a short burst. In that
+        case retrieveCacheData must not call BamCache.lookup() while the
+        native async loads are still running; lookup would synchronously
+        reread the same multi-megabyte payloads on the main thread.
+        """
+        if not self._islandCachePrefetchEnabled():
+            return False
+        try:
+            if not base.config.GetBool('want-disk-cache', 0):
+                return False
+        except Exception:
+            return False
+        ready = set((getattr(self, '_prefetchedCacheData', None) or {}).keys())
+        loading = set((getattr(self, '_islandPrefetchRequests', None) or {}).keys())
+        fallback = set(getattr(self, '_islandPrefetchPending', None) or [])
+        covered = ready | loading | fallback
+        return bool(loading or fallback) and set(('core', 'grid', 'large', 'anim')).issubset(covered)
+
     def _issueIslandCacheAsyncLoad(self, kind, generation):
         # Returns True if issued to the native async loader, False to
         # fall back to the sync task queue, or None when there is no
@@ -645,6 +666,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             except Exception:
                 pass
         if cleanup and (getattr(self, '_islandInstalledChunks', None) or getattr(self, '_islandRevealPending', None) is not None):
+            self._islandLevel0FinalizePending = False
             try:
                 self._stopIslandReveal()
             except Exception:
@@ -691,6 +713,9 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         if not pending:
             self._retrieveHolidayScan()
             self._islandChunkInstallPending = None
+            if getattr(self, '_islandLevel0FinalizePending', False):
+                self._islandLevel0FinalizePending = False
+                self._finishIslandLevel0Load()
             if self._islandLoadTimingEnabled():
                 self.notify.info('[island-load-timing] chunk install done island=%s doId=%s installed=%s' % (getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), sorted(getattr(self, '_islandInstalledChunks', set()))))
             return Task.done
@@ -782,6 +807,29 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             return Task.done
         return Task.cont
 
+    def _finishIslandLevel0Load(self):
+        """Run Level-0 work that depends on the island cache hierarchy."""
+        level = 0
+        self._beginIslandReveal()
+        self._timedIslandCall('playAnims', level, self.playAnims)
+        self._timedIslandCall('loadConnectors', level, self.loadConnectors)
+        self._timedIslandCall('listenForLocationSphere', level, self.listenForLocationSphere)
+        self._timedIslandCall('setupIslandGridSphere', level, self.setupIslandGridSphere)
+        self._timedIslandCall('musicMgr.request', level, base.musicMgr.request, self.getMusicName(), priority = -1, volume = 0.6)
+        self._timedIslandCall('startCustomEffects', level, self.startCustomEffects)
+        self.hideName()
+        self._timedIslandCall('radarGui.loadMap', level, base.localAvatar.guiMgr.radarGui.loadMap, self.geom)
+        if not self.hasTunnelsOnRadar:
+            self._timedIslandCall('handleTunnelsOnRadar(True)', level, self.handleTunnelsOnRadar, True)
+
+        self._timedIslandCall('setIslandWaterParameters(True)', level, self.setIslandWaterParameters, True)
+        if base.config.GetBool('island-prepare-scene', 1) and base.win.getGsg():
+            self._timedIslandCall('render.prepareScene', level, render.prepareScene, base.win.getGsg())
+
+        self._timedIslandCall('initBlockers', level, self.initBlockers, self.staticGridRoot)
+        self._timedIslandCall('checkForHolidayObjects', level, self.checkForHolidayObjects)
+        self._timedIslandCall('handleEnterGameArea', level, self.handleEnterGameArea)
+
     @report(types=['frameCount', 'args'], dConfigParam=['want-connector-report', 'want-jail-report', 'want-island-report'])
     def loadZoneLevel(self, level):
         _timingStart = time.time() if self._islandLoadTimingEnabled() else None
@@ -790,26 +838,17 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
         if level == 0:
             self.islandObjectsLoaded = True
-            self._timedIslandCall('retrieveCacheData', level, self.retrieveCacheData)
-            self._beginIslandReveal()
-            self._timedIslandCall('playAnims', level, self.playAnims)
-            self._timedIslandCall('loadConnectors', level, self.loadConnectors)
-            self._timedIslandCall('listenForLocationSphere', level, self.listenForLocationSphere)
-            self._timedIslandCall('setupIslandGridSphere', level, self.setupIslandGridSphere)
-            self._timedIslandCall('musicMgr.request', level, base.musicMgr.request, self.getMusicName(), priority = -1, volume = 0.6)
-            self._timedIslandCall('startCustomEffects', level, self.startCustomEffects)
-            self.hideName()
-            self._timedIslandCall('radarGui.loadMap', level, base.localAvatar.guiMgr.radarGui.loadMap, self.geom)
-            if not self.hasTunnelsOnRadar:
-                self._timedIslandCall('handleTunnelsOnRadar(True)', level, self.handleTunnelsOnRadar, True)
-
-            self._timedIslandCall('setIslandWaterParameters(True)', level, self.setIslandWaterParameters, True)
-            if base.config.GetBool('island-prepare-scene', 1) and base.win.getGsg():
-                self._timedIslandCall('render.prepareScene', level, render.prepareScene, base.win.getGsg())
-
-            self._timedIslandCall('initBlockers', level, self.initBlockers, self.staticGridRoot)
-            self._timedIslandCall('checkForHolidayObjects', level, self.checkForHolidayObjects)
-            self._timedIslandCall('handleEnterGameArea', level, self.handleEnterGameArea)
+            if self._islandCachePrefetchCanDeferRetrieve():
+                self._islandLevel0FinalizePending = True
+                if self._islandLoadTimingEnabled():
+                    self.notify.info('[island-load-timing] defer level-0 cache install island=%s ready=%s loading=%s fallback=%s' % (
+                        getattr(self, 'name', '<unnamed>'),
+                        sorted((getattr(self, '_prefetchedCacheData', None) or {}).keys()),
+                        sorted((getattr(self, '_islandPrefetchRequests', None) or {}).keys()),
+                        sorted(getattr(self, '_islandPrefetchPending', None) or [])))
+            else:
+                self._timedIslandCall('retrieveCacheData', level, self.retrieveCacheData)
+                self._finishIslandLevel0Load()
         elif level == 1:
             localAvatar.setInterest(self.doId, PiratesGlobals.IslandShipDeployerZone, ['ShipDeployer'])
             self.showName()
@@ -848,6 +887,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
         if level == 0:
             self.islandObjectsLoaded = False
+            self._islandLevel0FinalizePending = False
             self._stopIslandReveal()
             self._timedIslandCall('handleExitGameArea', level, self.handleExitGameArea)
             self._timedIslandCall('unloadConnectors', level, self.unloadConnectors)
