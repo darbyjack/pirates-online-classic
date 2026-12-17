@@ -1,5 +1,6 @@
 import random
 import re
+import time
 from panda3d.core import *
 from direct.actor import *
 from direct.distributed import DistributedCartesianGrid
@@ -248,29 +249,57 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         musicName = self.MusicNames.get(islandName, self.MusicDefault)
         return musicName
 
+    # Island-approach freeze diagnostics (fix/island-approach-freeze):
+    # opt-in timing via `island-load-timing #t` in config. When the flag is
+    # off these helpers call through with no logging and no behavior change.
+    # Remove the flag/helpers (and the _timedIslandCall wrappers) once the
+    # deferred-loading fix lands. Level 1 (setPort / ShipDeployer) is
+    # deliberately not timed internally and must stay unchanged. The
+    # getattr()s below guard partially-built instances (e.g. tests).
+    def _islandLoadTimingEnabled(self):
+        try:
+            return base.config.GetBool('island-load-timing', False)
+        except Exception:
+            return False
+
+    def _timedIslandCall(self, label, level, func, *args, **kwargs):
+        if not self._islandLoadTimingEnabled():
+            return func(*args, **kwargs)
+
+        start = time.time()
+        try:
+            return func(*args, **kwargs)
+        finally:
+            elapsedMs = (time.time() - start) * 1000.0
+            self.notify.info('[island-load-timing] load level=%s island=%s doId=%s %s=%.1fms' % (level, getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), label, elapsedMs))
+
     @report(types=['frameCount', 'args'], dConfigParam=['want-connector-report', 'want-jail-report', 'want-island-report'])
     def loadZoneLevel(self, level):
+        _timingStart = time.time() if self._islandLoadTimingEnabled() else None
+        if _timingStart is not None:
+            self.notify.info('[island-load-timing] loadZoneLevel start level=%s island=%s doId=%s' % (level, getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?')))
+
         if level == 0:
             self.islandObjectsLoaded = True
-            self.retrieveCacheData()
-            self.playAnims()
-            self.loadConnectors()
-            self.listenForLocationSphere()
-            self.setupIslandGridSphere()
-            base.musicMgr.request(self.getMusicName(), priority = -1, volume = 0.6)
-            self.startCustomEffects()
+            self._timedIslandCall('retrieveCacheData', level, self.retrieveCacheData)
+            self._timedIslandCall('playAnims', level, self.playAnims)
+            self._timedIslandCall('loadConnectors', level, self.loadConnectors)
+            self._timedIslandCall('listenForLocationSphere', level, self.listenForLocationSphere)
+            self._timedIslandCall('setupIslandGridSphere', level, self.setupIslandGridSphere)
+            self._timedIslandCall('musicMgr.request', level, base.musicMgr.request, self.getMusicName(), priority = -1, volume = 0.6)
+            self._timedIslandCall('startCustomEffects', level, self.startCustomEffects)
             self.hideName()
-            base.localAvatar.guiMgr.radarGui.loadMap(self.geom)
+            self._timedIslandCall('radarGui.loadMap', level, base.localAvatar.guiMgr.radarGui.loadMap, self.geom)
             if not self.hasTunnelsOnRadar:
-                self.handleTunnelsOnRadar(True)
+                self._timedIslandCall('handleTunnelsOnRadar(True)', level, self.handleTunnelsOnRadar, True)
 
-            self.setIslandWaterParameters(True)
+            self._timedIslandCall('setIslandWaterParameters(True)', level, self.setIslandWaterParameters, True)
             if base.config.GetBool('island-prepare-scene', 1) and base.win.getGsg():
-                render.prepareScene(base.win.getGsg())
+                self._timedIslandCall('render.prepareScene', level, render.prepareScene, base.win.getGsg())
 
-            self.initBlockers(self.staticGridRoot)
-            self.checkForHolidayObjects()
-            self.handleEnterGameArea()
+            self._timedIslandCall('initBlockers', level, self.initBlockers, self.staticGridRoot)
+            self._timedIslandCall('checkForHolidayObjects', level, self.checkForHolidayObjects)
+            self._timedIslandCall('handleEnterGameArea', level, self.handleEnterGameArea)
         elif level == 1:
             localAvatar.setInterest(self.doId, PiratesGlobals.IslandShipDeployerZone, ['ShipDeployer'])
             self.showName()
@@ -280,11 +309,11 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             else:
                 localAvatar.guiMgr.createWarning(PLocalizer.HeavyFogWarning, PiratesGuiGlobals.TextFG6, duration=6.0)
         elif level == 2:
-            self.unloadIslandLowLod()
-            self.retrieveIslandTerrain()
-            self.setupIslandGeom()
-            self.setIslandWaterParameters(True)
-            self.addToOceanSeapatch()
+            self._timedIslandCall('unloadIslandLowLod', level, self.unloadIslandLowLod)
+            self._timedIslandCall('retrieveIslandTerrain', level, self.retrieveIslandTerrain)
+            self._timedIslandCall('setupIslandGeom', level, self.setupIslandGeom)
+            self._timedIslandCall('setIslandWaterParameters(True)', level, self.setIslandWaterParameters, True)
+            self._timedIslandCall('addToOceanSeapatch', level, self.addToOceanSeapatch)
         elif level == 3:
             self.allEnabled = False
             self.loadIslandLowLod()
@@ -293,30 +322,36 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             pass
 
         self.updateCustomEffects(level)
+        if _timingStart is not None:
+            self.notify.info('[island-load-timing] loadZoneLevel done level=%s island=%s doId=%s total=%.1fms' % (level, getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), (time.time() - _timingStart) * 1000.0))
 
     @report(types=['frameCount', 'args'], dConfigParam=['want-connector-report', 'want-jail-report', 'want-island-report'])
     def unloadZoneLevel(self, level):
+        _timingStart = time.time() if self._islandLoadTimingEnabled() else None
+        if _timingStart is not None:
+            self.notify.info('[island-load-timing] unloadZoneLevel start level=%s island=%s doId=%s' % (level, getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?')))
+
         if level == 0:
             self.islandObjectsLoaded = False
-            self.handleExitGameArea()
-            self.unloadConnectors()
-            self.cleanupIslandData()
-            self.stopListenForLocationSphere()
-            self.removeIslandGridSphere()
-            base.localAvatar.guiMgr.radarGui.unloadMap()
+            self._timedIslandCall('handleExitGameArea', level, self.handleExitGameArea)
+            self._timedIslandCall('unloadConnectors', level, self.unloadConnectors)
+            self._timedIslandCall('cleanupIslandData', level, self.cleanupIslandData)
+            self._timedIslandCall('stopListenForLocationSphere', level, self.stopListenForLocationSphere)
+            self._timedIslandCall('removeIslandGridSphere', level, self.removeIslandGridSphere)
+            self._timedIslandCall('radarGui.unloadMap', level, base.localAvatar.guiMgr.radarGui.unloadMap)
             if self.hasTunnelsOnRadar:
-                self.handleTunnelsOnRadar(False)
+                self._timedIslandCall('handleTunnelsOnRadar(False)', level, self.handleTunnelsOnRadar, False)
 
-            base.musicMgr.requestFadeOut(self.getMusicName())
+            self._timedIslandCall('musicMgr.requestFadeOut', level, base.musicMgr.requestFadeOut, self.getMusicName())
         elif level == 1:
             localAvatar.clearInterestNamed(None, ['ShipDeployer'])
             localAvatar.clearPort(self.doId)
         elif level == 2:
             self.showName()
-            self.removeFromOceanSeapatch()
-            self.setIslandWaterParameters(False)
-            self.cleanupTerrain()
-            self.loadIslandLowLod()
+            self._timedIslandCall('removeFromOceanSeapatch', level, self.removeFromOceanSeapatch)
+            self._timedIslandCall('setIslandWaterParameters(False)', level, self.setIslandWaterParameters, False)
+            self._timedIslandCall('cleanupTerrain', level, self.cleanupTerrain)
+            self._timedIslandCall('loadIslandLowLod', level, self.loadIslandLowLod)
         elif level == 3:
             self.unloadIslandLowLod()
             self.hideName()
@@ -324,6 +359,8 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             pass
 
         self.updateCustomEffects(level + 1)
+        if _timingStart is not None:
+            self.notify.info('[island-load-timing] unloadZoneLevel done level=%s island=%s doId=%s total=%.1fms' % (level, getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), (time.time() - _timingStart) * 1000.0))
 
     def handleChildArrive(self, child, zoneId):
         DistributedGameArea.DistributedGameArea.handleChildArrive(self, child, zoneId)
@@ -1003,11 +1040,11 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
     def retrieveIslandTerrain(self):
         if not base.config.GetBool('want-disk-cache', 0):
-            self.buildIslandTerrain()
+            self._timedIslandCall('buildIslandTerrain', '-', self.buildIslandTerrain)
         else:
             islandGeomCache = self.getIslandCache()
             if not islandGeomCache.hasData():
-                self.buildIslandTerrain()
+                self._timedIslandCall('buildIslandTerrain', '-', self.buildIslandTerrain)
             else:
                 data = islandGeomCache.getData()
                 newData = data.copySubgraph()
@@ -1017,11 +1054,11 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
     @report(types=['frameCount', 'args'], dConfigParam=['want-island-report'])
     def retrieveCacheData(self):
         if not base.config.GetBool('want-disk-cache', 0):
-            self.buildCacheData()
+            self._timedIslandCall('buildCacheData', '-', self.buildCacheData)
         else:
             coreCache = self.getCoreCache()
             if not coreCache.hasData():
-                self.buildCacheData()
+                self._timedIslandCall('buildCacheData', '-', self.buildCacheData)
             else:
                 gridGeomCache = self.getGridCache()
                 largeGeomCache = self.getLargeObjectsCache()
@@ -1054,7 +1091,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                     self.animNode.node().stealChildren(newData)
                     self.animNode.node().copyTags(newData)
                 else:
-                    self.buildCacheData()
+                    self._timedIslandCall('buildCacheData', '-', self.buildCacheData)
         holidayObjects = self.findAllMatches('**/=Holiday;+s')
         if holidayObjects.getNumPaths():
             self.accept('HolidayStarted', self.unstashHolidayObjects)
