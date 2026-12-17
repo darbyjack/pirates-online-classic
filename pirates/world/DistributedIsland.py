@@ -301,8 +301,14 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
     def _startIslandLoadProbe(self):
         self._stopIslandLoadProbe()
-        self._islandLoadProbeState = {'frames': 0, 'maxMs': 0.0, 'totalMs': 0.0, 'last': time.time(), 'slow': [], 'slowCount': 0}
+        self._islandLoadProbeState = {'frames': 0, 'maxMs': 0.0, 'totalMs': 0.0, 'last': time.time(), 'slow': [], 'slowCount': 0, 'objectsStart': self._probeObjectCount(), 'objectsFrame10': None}
         base.taskMgr.add(self._islandLoadProbeTask, self._islandLoadProbeName())
+
+    def _probeObjectCount(self):
+        try:
+            return len(base.cr.doId2do)
+        except Exception:
+            return -1
 
     def _islandLoadProbeTask(self, task):
         state = getattr(self, '_islandLoadProbeState', None)
@@ -320,12 +326,15 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             state['slowCount'] += 1
             if len(state['slow']) < 50:
                 state['slow'].append((state['frames'], round(dtMs)))
+        if state['frames'] == 10:
+            state['objectsFrame10'] = self._probeObjectCount()
 
         if state['frames'] >= 240:
-            self.notify.info('[island-load-timing] post-load probe island=%s doId=%s frames=%d maxFrameMs=%.1f avgFrameMs=%.1f slowFrames=%d slowest=%s' % (
+            self.notify.info('[island-load-timing] post-load probe island=%s doId=%s frames=%d maxFrameMs=%.1f avgFrameMs=%.1f slowFrames=%d slowest=%s objectsStart=%d objectsFrame10=%s objectsEnd=%d' % (
                 getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'),
                 state['frames'], state['maxMs'], state['totalMs'] / state['frames'],
-                state['slowCount'], state['slow'][:10]))
+                state['slowCount'], state['slow'][:10],
+                state['objectsStart'], state['objectsFrame10'], self._probeObjectCount()))
             self._islandLoadProbeState = None
             return Task.done
 
@@ -1117,6 +1126,8 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
     @report(types=['frameCount', 'args'], dConfigParam=['want-island-report'])
     def retrieveCacheData(self):
+        _precheckTiming = self._islandLoadTimingEnabled()
+        _precheckStart = time.time() if _precheckTiming else None
         if not base.config.GetBool('want-disk-cache', 0):
             self._timedIslandCall('buildCacheData', '-', self.buildCacheData)
         else:
@@ -1127,6 +1138,8 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                 gridGeomCache = self.getGridCache()
                 largeGeomCache = self.getLargeObjectsCache()
                 animCache = self.getAnimCache()
+                if _precheckTiming:
+                    self.notify.info('[island-load-timing] retrievePrecheck island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _precheckStart) * 1000.0))
                 if gridGeomCache.hasData() and largeGeomCache.hasData() and animCache.hasData():
                     self._timedIslandCall('retrieveCoreChunk', '-', self._retrieveCoreChunk)
                     self._timedIslandCall('retrieveGridChunk', '-', self._retrieveGridChunk)
@@ -1149,19 +1162,39 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
     # subgraph copy can be timed (and later deferred) independently.
     # Bodies are verbatim from the original retrieveCacheData.
     def _retrieveCoreChunk(self):
+        _timing = self._islandLoadTimingEnabled()
+        _t0 = time.time() if _timing else None
         data = self.getCoreCache().getData()
+        if _timing:
+            self.notify.info('[island-load-timing] retrieveCoreChunk.getData island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
+            _t0 = time.time()
         newData = data.copySubgraph()
+        if _timing:
+            self.notify.info('[island-load-timing] retrieveCoreChunk.copySubgraph island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
+            _t0 = time.time()
         self.collisions.removeNode()
         self.node().stealChildren(newData)
         self.node().copyTags(newData)
         self.collisions = self.find('collisions')
+        if _timing:
+            self.notify.info('[island-load-timing] retrieveCoreChunk.steal island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
 
     def _retrieveGridChunk(self):
+        _timing = self._islandLoadTimingEnabled()
+        _t0 = time.time() if _timing else None
         data = self.getGridCache().getData()
+        if _timing:
+            self.notify.info('[island-load-timing] retrieveGridChunk.getData island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
+            _t0 = time.time()
         newData = data.copySubgraph()
+        if _timing:
+            self.notify.info('[island-load-timing] retrieveGridChunk.copySubgraph island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
+            _t0 = time.time()
         self.staticGridRoot.node().stealChildren(newData)
         self.staticGridRoot.node().copyTags(newData)
         self.staticGridRoot.setClipPlane(base.farCull)
+        if _timing:
+            self.notify.info('[island-load-timing] retrieveGridChunk.steal island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
 
     def _retrieveLargeChunk(self):
         data = self.getLargeObjectsCache().getData()
