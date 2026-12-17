@@ -1,3 +1,4 @@
+import gc
 import random
 import re
 import time
@@ -302,7 +303,11 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
     def _startIslandLoadProbe(self):
         self._stopIslandLoadProbe()
-        self._islandLoadProbeState = {'frames': 0, 'maxMs': 0.0, 'totalMs': 0.0, 'last': time.time(), 'slow': [], 'slowCount': 0, 'objectsStart': self._probeObjectCount(), 'objectsFrame10': None}
+        try:
+            gcStart = [stat['collections'] for stat in gc.get_stats()]
+        except Exception:
+            gcStart = None
+        self._islandLoadProbeState = {'frames': 0, 'maxMs': 0.0, 'totalMs': 0.0, 'last': time.time(), 'slow': [], 'slowCount': 0, 'objectsStart': self._probeObjectCount(), 'objectsFrame10': None, 'gcStart': gcStart}
         base.taskMgr.add(self._islandLoadProbeTask, self._islandLoadProbeName())
 
     def _probeObjectCount(self):
@@ -331,11 +336,17 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             state['objectsFrame10'] = self._probeObjectCount()
 
         if state['frames'] >= 240:
-            self.notify.info('[island-load-timing] post-load probe island=%s doId=%s frames=%d maxFrameMs=%.1f avgFrameMs=%.1f slowFrames=%d slowest=%s objectsStart=%d objectsFrame10=%s objectsEnd=%d' % (
+            gcDelta = None
+            if state.get('gcStart') is not None:
+                try:
+                    gcDelta = [stat['collections'] - start for stat, start in zip(gc.get_stats(), state['gcStart'])]
+                except Exception:
+                    gcDelta = None
+            self.notify.info('[island-load-timing] post-load probe island=%s doId=%s frames=%d maxFrameMs=%.1f avgFrameMs=%.1f slowFrames=%d slowest=%s objectsStart=%d objectsFrame10=%s objectsEnd=%d gcCollectionsDelta=%s' % (
                 getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'),
                 state['frames'], state['maxMs'], state['totalMs'] / state['frames'],
                 state['slowCount'], state['slow'][:10],
-                state['objectsStart'], state['objectsFrame10'], self._probeObjectCount()))
+                state['objectsStart'], state['objectsFrame10'], self._probeObjectCount(), gcDelta))
             self._islandLoadProbeState = None
             return Task.done
 
@@ -354,26 +365,36 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         except Exception:
             return False
 
+    def _islandCacheGetters(self):
+        return {'core': self.getCoreCache, 'grid': self.getGridCache, 'large': self.getLargeObjectsCache, 'anim': self.getAnimCache}
+
+    def _ensureIslandCacheRecord(self, kind):
+        records = getattr(self, '_islandCacheRecords', None)
+        if records is None:
+            records = {}
+            self._islandCacheRecords = records
+        if kind not in records:
+            try:
+                records[kind] = self._islandCacheGetters()[kind]()
+            except Exception:
+                pass
+        return records.get(kind)
+
     def _ensureIslandCacheRecords(self):
         records = getattr(self, '_islandCacheRecords', None)
         if records is None:
             records = {}
             self._islandCacheRecords = records
-        getters = {'core': self.getCoreCache, 'grid': self.getGridCache, 'large': self.getLargeObjectsCache, 'anim': self.getAnimCache}
-        for kind, getter in getters.items():
-            if kind not in records:
-                try:
-                    records[kind] = getter()
-                except Exception:
-                    pass
+        for kind in ('core', 'grid', 'large', 'anim'):
+            self._ensureIslandCacheRecord(kind)
         return records
 
     def _getIslandCacheRecord(self, kind):
         if self._islandCachePrefetchEnabled():
-            records = self._ensureIslandCacheRecords()
-            if kind in records:
-                return records[kind]
-        return {'core': self.getCoreCache, 'grid': self.getGridCache, 'large': self.getLargeObjectsCache, 'anim': self.getAnimCache}[kind]()
+            record = self._ensureIslandCacheRecord(kind)
+            if record is not None:
+                return record
+        return self._islandCacheGetters()[kind]()
 
     def _islandCachePrefetchName(self):
         return 'islandCachePrefetch-%s' % getattr(self, 'doId', '?')
@@ -394,20 +415,20 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         if not self._islandCachePrefetchEnabled():
             return
         self._stopIslandCachePrefetch()
-        records = self._ensureIslandCacheRecords()
-        self._islandPrefetchPending = [kind for kind in ('core', 'anim', 'large', 'grid') if kind in records]
-        if self._islandPrefetchPending:
-            base.taskMgr.add(self._islandCachePrefetchTask, self._islandCachePrefetchName())
+        # Lazy per-kind ensure inside the task: BamCache.lookup can load
+        # payloads synchronously, so doing all four here would just move
+        # the Level-0 hitch into loadZoneLevel(2).
+        self._islandPrefetchPending = ['core', 'anim', 'large', 'grid']
+        base.taskMgr.add(self._islandCachePrefetchTask, self._islandCachePrefetchName())
 
     def _islandCachePrefetchTask(self, task):
         pending = getattr(self, '_islandPrefetchPending', None)
         if not pending:
             return Task.done
-        records = getattr(self, '_islandCacheRecords', {}) or {}
         start = time.time()
         while pending and (time.time() - start) * 1000.0 < 8.0:
             kind = pending.pop(0)
-            record = records.get(kind)
+            record = self._ensureIslandCacheRecord(kind)
             if record is None:
                 continue
             chunkStart = time.time()
@@ -635,10 +656,14 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                 self.playerBarrierNP.stash()
 
     def addIslandToOcean(self, event):
+        _timing = self._islandLoadTimingEnabled()
+        _t0 = time.time() if _timing else None
         if self.parentWorld.worldGrid:
             self.parentWorld.worldGrid.addIslandGrid(self)
         else:
             self.notify.error('worldGrid is none for %s %s' % (self.parentWorld, self))
+        if _timing:
+            self.notify.info('[island-load-timing] addIslandToOcean island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
 
     def removeIslandFromOcean(self, event):
         if self.parentWorld:
@@ -1387,6 +1412,9 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             node.hide()
 
     def handleAvatarZoneChangeNew(self, av, zoneId):
+        self._timedIslandCall('handleAvatarZoneChangeNew', '-', self._handleAvatarZoneChangeNewImpl, av, zoneId)
+
+    def _handleAvatarZoneChangeNewImpl(self, av, zoneId):
         if av.isLocal():
             if not self.gridNodes:
                 self.buildGridTable()
