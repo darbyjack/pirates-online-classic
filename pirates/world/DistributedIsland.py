@@ -156,6 +156,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
     def delete(self):
         self._stopIslandLoadProbe()
         self._stopIslandReveal()
+        self._stopIslandChunkInstall()
         self._releaseIslandCacheRecords()
         if getattr(self, 'nametag', None):
             self.nametag.dispose()
@@ -627,6 +628,74 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             return Task.done
         return Task.cont
 
+    # Early chunk install (fix/island-approach-freeze): start installing
+    # prefetched cache chunks right after the synchronous Level-1 gate,
+    # spread over approach frames, so first-draw costs land during the
+    # Level-1->0 sail instead of in one frame after Level 0. Level 0
+    # finishes any missing chunks synchronously via retrieveCacheData.
+    def _islandChunkInstallName(self):
+        return 'islandChunkInstall-%s' % getattr(self, 'doId', '?')
+
+    def _stopIslandChunkInstall(self, cleanup=False):
+        pending = getattr(self, '_islandChunkInstallPending', None)
+        if pending is not None:
+            self._islandChunkInstallPending = None
+            try:
+                base.taskMgr.remove(self._islandChunkInstallName())
+            except Exception:
+                pass
+        if cleanup and (getattr(self, '_islandInstalledChunks', None) or getattr(self, '_islandRevealPending', None) is not None):
+            try:
+                self._stopIslandReveal()
+            except Exception:
+                pass
+            try:
+                self.cleanupIslandData()
+            except Exception:
+                pass
+
+    def _startIslandChunkInstall(self):
+        if not self._islandCachePrefetchEnabled():
+            return
+        try:
+            if not base.config.GetBool('want-disk-cache', 0):
+                return
+        except Exception:
+            return
+        if getattr(self, '_islandChunkInstallPending', None) is not None:
+            return
+        pending = [kind for kind in ('core', 'anim', 'large', 'grid') if not self._islandChunkInstalled(kind)]
+        if not pending:
+            self._retrieveHolidayScan()
+            return
+        self._islandChunkInstallPending = pending
+        base.taskMgr.add(self._islandChunkInstallTask, self._islandChunkInstallName())
+        if self._islandLoadTimingEnabled():
+            self.notify.info('[island-load-timing] chunk install start island=%s doId=%s pending=%s' % (getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), pending))
+
+    def _islandChunkInstallTask(self, task):
+        pending = getattr(self, '_islandChunkInstallPending', None)
+        if not pending:
+            return Task.done
+        prefetched = getattr(self, '_prefetchedCacheData', None) or {}
+        chunkMap = {'core': self._retrieveCoreChunk, 'anim': self._retrieveAnimChunk, 'large': self._retrieveLargeChunk, 'grid': self._retrieveGridChunk}
+        start = time.time()
+        while pending and (time.time() - start) * 1000.0 < 8.0:
+            kind = pending[0]
+            if kind not in prefetched:
+                break
+            pending.pop(0)
+            self._timedIslandCall('install' + kind + 'Chunk', '-', chunkMap[kind])
+            if kind == 'grid':
+                self._beginIslandReveal()
+        if not pending:
+            self._retrieveHolidayScan()
+            self._islandChunkInstallPending = None
+            if self._islandLoadTimingEnabled():
+                self.notify.info('[island-load-timing] chunk install done island=%s doId=%s installed=%s' % (getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), sorted(getattr(self, '_islandInstalledChunks', set()))))
+            return Task.done
+        return Task.cont
+
     # Progressive grid-cell reveal (fix/island-approach-freeze): the
     # first draw of a freshly installed island stalls for seconds in
     # renderFrame (texture/shader materialization). With prefetch on,
@@ -636,6 +705,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         return 'islandReveal-%s' % getattr(self, 'doId', '?')
 
     def _stopIslandReveal(self):
+        self._islandRevealCompleted = False
         pending = getattr(self, '_islandRevealPending', None)
         if pending is not None:
             self._islandRevealPending = None
@@ -651,6 +721,8 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
     def _beginIslandReveal(self):
         if not self._islandCachePrefetchEnabled():
+            return
+        if getattr(self, '_islandRevealPending', None) is not None or getattr(self, '_islandRevealCompleted', False):
             return
         self._stopIslandReveal()
         try:
@@ -704,6 +776,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                 pass
         if not pending:
             self._islandRevealPending = None
+            self._islandRevealCompleted = True
             if self._islandLoadTimingEnabled():
                 self.notify.info('[island-load-timing] reveal done island=%s doId=%s' % (getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?')))
             return Task.done
@@ -745,6 +818,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                 localAvatar.setPort(self.doId)
             else:
                 localAvatar.guiMgr.createWarning(PLocalizer.HeavyFogWarning, PiratesGuiGlobals.TextFG6, duration=6.0)
+            self._startIslandChunkInstall()
         elif level == 2:
             self._timedIslandCall('unloadIslandLowLod', level, self.unloadIslandLowLod)
             self._timedIslandCall('retrieveIslandTerrain', level, self.retrieveIslandTerrain)
@@ -786,6 +860,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
             self._timedIslandCall('musicMgr.requestFadeOut', level, base.musicMgr.requestFadeOut, self.getMusicName())
         elif level == 1:
+            self._stopIslandChunkInstall(cleanup=True)
             localAvatar.clearInterestNamed(None, ['ShipDeployer'])
             localAvatar.clearPort(self.doId)
         elif level == 2:
@@ -1510,6 +1585,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         else:
             if self._islandCachePrefetchEnabled():
                 self._stopIslandCachePrefetch()
+                self._stopIslandChunkInstall()
             coreCache = self._islandCacheRecordForRetrieve('core')
             if not self._islandCacheHasData('core', coreCache):
                 self._timedIslandCall('buildCacheData', '-', self.buildCacheData)
@@ -1520,12 +1596,21 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                 if _precheckTiming:
                     self.notify.info('[island-load-timing] retrievePrecheck island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _precheckStart) * 1000.0))
                 if self._islandCacheHasData('grid', gridGeomCache) and self._islandCacheHasData('large', largeGeomCache) and self._islandCacheHasData('anim', animCache):
-                    self._timedIslandCall('retrieveCoreChunk', '-', self._retrieveCoreChunk)
-                    self._timedIslandCall('retrieveGridChunk', '-', self._retrieveGridChunk)
-                    self._timedIslandCall('retrieveLargeChunk', '-', self._retrieveLargeChunk)
-                    self._timedIslandCall('retrieveAnimChunk', '-', self._retrieveAnimChunk)
+                    if not self._islandChunkInstalled('core'):
+                        self._timedIslandCall('retrieveCoreChunk', '-', self._retrieveCoreChunk)
+                    if not self._islandChunkInstalled('grid'):
+                        self._timedIslandCall('retrieveGridChunk', '-', self._retrieveGridChunk)
+                    if not self._islandChunkInstalled('large'):
+                        self._timedIslandCall('retrieveLargeChunk', '-', self._retrieveLargeChunk)
+                    if not self._islandChunkInstalled('anim'):
+                        self._timedIslandCall('retrieveAnimChunk', '-', self._retrieveAnimChunk)
                 else:
                     self._timedIslandCall('buildCacheData', '-', self.buildCacheData)
+        self._retrieveHolidayScan()
+
+    def _retrieveHolidayScan(self):
+        if getattr(self, '_islandHolidayScanned', False):
+            return
         _holidayTiming = self._islandLoadTimingEnabled()
         _holidayStart = time.time() if _holidayTiming else None
         holidayObjects = self.findAllMatches('**/=Holiday;+s')
@@ -1534,8 +1619,19 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             self.accept('HolidayEnded', self.stashHolidayObjects)
 
         holidayObjects.stash()
+        self._islandHolidayScanned = True
         if _holidayTiming:
             self.notify.info('[island-load-timing] retrieveHolidayScan island=%s paths=%d %.1fms' % (getattr(self, 'name', '<unnamed>'), holidayObjects.getNumPaths(), (time.time() - _holidayStart) * 1000.0))
+
+    def _noteIslandChunkInstalled(self, kind):
+        installed = getattr(self, '_islandInstalledChunks', None)
+        if installed is None:
+            installed = set()
+            self._islandInstalledChunks = installed
+        installed.add(kind)
+
+    def _islandChunkInstalled(self, kind):
+        return kind in (getattr(self, '_islandInstalledChunks', None) or set())
 
     # Cache-hit retrieve chunks, split out of retrieveCacheData so each
     # subgraph copy can be timed (and later deferred) independently.
@@ -1557,6 +1653,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         self.collisions = self.find('collisions')
         if _timing:
             self.notify.info('[island-load-timing] retrieveCoreChunk.steal island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
+        self._noteIslandChunkInstalled('core')
 
     def _retrieveGridChunk(self):
         _timing = self._islandLoadTimingEnabled()
@@ -1574,6 +1671,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         self.staticGridRoot.setClipPlane(base.farCull)
         if _timing:
             self.notify.info('[island-load-timing] retrieveGridChunk.steal island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
+        self._noteIslandChunkInstalled('grid')
 
     def _retrieveLargeChunk(self):
         data = self._islandCacheDataFor('large')
@@ -1586,12 +1684,14 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         self.largeObjectsLow.node().copyTags(newData)
         for np in self.largeObjectsHigh.findAllMatches('**/+LODNode'):
             np.setClipPlane(base.farCull)
+        self._noteIslandChunkInstalled('large')
 
     def _retrieveAnimChunk(self):
         data = self._islandCacheDataFor('anim')
         newData = data.copySubgraph()
         self.animNode.node().stealChildren(newData)
         self.animNode.node().copyTags(newData)
+        self._noteIslandChunkInstalled('anim')
 
     def checkCacheValidity(self):
         if base.launcher.isDownloadComplete():
@@ -1609,6 +1709,8 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         self.largeObjectsHigh.get_children().detach()
         self.largeObjectsLow.get_children().detach()
         self.animNode.get_children().detach()
+        self._islandInstalledChunks = set()
+        self._islandHolidayScanned = False
 
     def cleanupTerrain(self):
         self.geom.removeNode()
