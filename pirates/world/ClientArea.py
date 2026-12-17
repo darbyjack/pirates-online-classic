@@ -1013,6 +1013,22 @@ class ClientArea(DirectObject):
 
     @report(types=['frameCount', 'deltaStamp', 'args'], dConfigParam='want-blackpearl-report')
     def loadZoneObjects(self, zoneLevel):
+        # Island-approach freeze diagnostics (fix/island-approach-freeze):
+        # opt-in timing under the same `island-load-timing` flag. No
+        # behavior change when the flag is off.
+        _timing = False
+        _t0 = None
+        _notify = getattr(self, 'notify', None)
+        try:
+            _timing = base.config.GetBool('island-load-timing', False)
+        except Exception:
+            _timing = False
+        if _timing and _notify is not None:
+            _t0 = globalClock.getRealTime()
+            _notify.info('[island-load-timing] loadZoneObjects start zoneLevel=%s island=%s doId=%s initialLoad=%s pending=%s' % (zoneLevel, getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), getattr(self, 'areaInitialLoad', '?'), dict((k, len(v)) for k, v in getattr(self, 'toBeLoaded', {}).items())))
+        else:
+            _timing = False
+
         if zoneLevel == -1:
             zonesToLoad = [
                 2, 1, 0]
@@ -1062,6 +1078,8 @@ class ClientArea(DirectObject):
                                     taskMgr.doMethodLater(0.25, self.loadZoneObjects, 'loadZoneObjects' + str(id(self)),
                                                           extraArgs=[currZoneToLoad])
                                     self.notify.debug('ClientArea: delaying rest of loading, %s objects left...' % len(list(toLoad.keys())))
+                                if _timing:
+                                    _notify.info('[island-load-timing] loadZoneObjects slice zoneLevel=%s island=%s elapsed=%.1fms remaining=%d' % (currZoneToLoad, getattr(self, 'name', '<unnamed>'), (globalClock.getRealTime() - _t0) * 1000.0, len(list(toLoad.keys()))))
                                 return
 
                         for currDelObj in delObjs:
@@ -1076,7 +1094,9 @@ class ClientArea(DirectObject):
 
         self.cr.distributedDistrict.worldCreator.processPostLoadCalls()
         self.findAllMatches('**/HolidayParent').stash()
-    
+        if _timing:
+            _notify.info('[island-load-timing] loadZoneObjects done zoneLevel=%s island=%s elapsed=%.1fms' % (zoneLevel, getattr(self, 'name', '<unnamed>'), (globalClock.getRealTime() - _t0) * 1000.0))
+
     def unloadZoneObjects(self):
         self.areaInitialLoad = self.AREA_NOT_LOADED
         if hasattr(self, 'GridLOD'):

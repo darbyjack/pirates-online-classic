@@ -150,6 +150,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         self.stopCustomEffects()
 
     def delete(self):
+        self._stopIslandLoadProbe()
         if getattr(self, 'nametag', None):
             self.nametag.dispose()
             self.nametag = None
@@ -273,6 +274,57 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             elapsedMs = (time.time() - start) * 1000.0
             self.notify.info('[island-load-timing] load level=%s island=%s doId=%s %s=%.1fms' % (level, getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), label, elapsedMs))
 
+    # Round-2 diagnostics (same flag): scene-graph child counts across
+    # load/unload cycles (reload-accumulation check) and a post-load
+    # frame-time probe (stalls after loadZoneLevel returns).
+    def _logIslandChildCounts(self, tag):
+        try:
+            self.notify.info('[island-load-timing] %s island=%s children island=%d grid=%d largeHigh=%d largeLow=%d anim=%d' % (
+                tag, getattr(self, 'name', '<unnamed>'),
+                len(self.get_children()), len(self.staticGridRoot.get_children()),
+                len(self.largeObjectsHigh.get_children()), len(self.largeObjectsLow.get_children()),
+                len(self.animNode.get_children())))
+        except Exception:
+            pass
+
+    def _islandLoadProbeName(self):
+        return 'islandLoadProbe-%s' % getattr(self, 'doId', '?')
+
+    def _stopIslandLoadProbe(self):
+        if getattr(self, '_islandLoadProbeState', None) is not None:
+            self._islandLoadProbeState = None
+            try:
+                base.taskMgr.remove(self._islandLoadProbeName())
+            except Exception:
+                pass
+
+    def _startIslandLoadProbe(self):
+        self._stopIslandLoadProbe()
+        self._islandLoadProbeState = {'frames': 0, 'maxMs': 0.0, 'totalMs': 0.0, 'last': time.time()}
+        base.taskMgr.add(self._islandLoadProbeTask, self._islandLoadProbeName())
+
+    def _islandLoadProbeTask(self, task):
+        state = getattr(self, '_islandLoadProbeState', None)
+        if state is None:
+            return Task.done
+
+        now = time.time()
+        dtMs = (now - state['last']) * 1000.0
+        state['last'] = now
+        state['frames'] += 1
+        state['totalMs'] += dtMs
+        if dtMs > state['maxMs']:
+            state['maxMs'] = dtMs
+
+        if state['frames'] >= 240:
+            self.notify.info('[island-load-timing] post-load probe island=%s doId=%s frames=%d maxFrameMs=%.1f avgFrameMs=%.1f' % (
+                getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'),
+                state['frames'], state['maxMs'], state['totalMs'] / state['frames']))
+            self._islandLoadProbeState = None
+            return Task.done
+
+        return Task.cont
+
     @report(types=['frameCount', 'args'], dConfigParam=['want-connector-report', 'want-jail-report', 'want-island-report'])
     def loadZoneLevel(self, level):
         _timingStart = time.time() if self._islandLoadTimingEnabled() else None
@@ -324,6 +376,9 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         self.updateCustomEffects(level)
         if _timingStart is not None:
             self.notify.info('[island-load-timing] loadZoneLevel done level=%s island=%s doId=%s total=%.1fms' % (level, getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), (time.time() - _timingStart) * 1000.0))
+            if level == 0:
+                self._logIslandChildCounts('load0-done')
+                self._startIslandLoadProbe()
 
     @report(types=['frameCount', 'args'], dConfigParam=['want-connector-report', 'want-jail-report', 'want-island-report'])
     def unloadZoneLevel(self, level):
@@ -361,6 +416,9 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         self.updateCustomEffects(level + 1)
         if _timingStart is not None:
             self.notify.info('[island-load-timing] unloadZoneLevel done level=%s island=%s doId=%s total=%.1fms' % (level, getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), (time.time() - _timingStart) * 1000.0))
+            if level == 0:
+                self._logIslandChildCounts('unload0-done')
+                self._stopIslandLoadProbe()
 
     def handleChildArrive(self, child, zoneId):
         DistributedGameArea.DistributedGameArea.handleChildArrive(self, child, zoneId)
@@ -1064,32 +1122,10 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                 largeGeomCache = self.getLargeObjectsCache()
                 animCache = self.getAnimCache()
                 if gridGeomCache.hasData() and largeGeomCache.hasData() and animCache.hasData():
-                    data = coreCache.getData()
-                    newData = data.copySubgraph()
-                    self.collisions.removeNode()
-                    self.node().stealChildren(newData)
-                    self.node().copyTags(newData)
-                    self.collisions = self.find('collisions')
-                    data = gridGeomCache.getData()
-                    newData = data.copySubgraph()
-                    self.staticGridRoot.node().stealChildren(newData)
-                    self.staticGridRoot.node().copyTags(newData)
-                    self.staticGridRoot.setClipPlane(base.farCull)
-                    data = largeGeomCache.getData()
-                    newData = data.copySubgraph()
-                    largeObjects = NodePath(newData)
-                    largeObjects.reparentTo(self.allDetails)
-                    self.largeObjectsHigh.node().stealChildren(newData.getChild(0))
-                    self.largeObjectsHigh.node().copyTags(newData)
-                    self.largeObjectsLow.node().stealChildren(newData.getChild(1))
-                    self.largeObjectsLow.node().copyTags(newData)
-                    for np in self.largeObjectsHigh.findAllMatches('**/+LODNode'):
-                        np.setClipPlane(base.farCull)
-
-                    data = animCache.getData()
-                    newData = data.copySubgraph()
-                    self.animNode.node().stealChildren(newData)
-                    self.animNode.node().copyTags(newData)
+                    self._timedIslandCall('retrieveCoreChunk', '-', self._retrieveCoreChunk)
+                    self._timedIslandCall('retrieveGridChunk', '-', self._retrieveGridChunk)
+                    self._timedIslandCall('retrieveLargeChunk', '-', self._retrieveLargeChunk)
+                    self._timedIslandCall('retrieveAnimChunk', '-', self._retrieveAnimChunk)
                 else:
                     self._timedIslandCall('buildCacheData', '-', self.buildCacheData)
         holidayObjects = self.findAllMatches('**/=Holiday;+s')
@@ -1098,6 +1134,42 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             self.accept('HolidayEnded', self.stashHolidayObjects)
 
         holidayObjects.stash()
+
+    # Cache-hit retrieve chunks, split out of retrieveCacheData so each
+    # subgraph copy can be timed (and later deferred) independently.
+    # Bodies are verbatim from the original retrieveCacheData.
+    def _retrieveCoreChunk(self):
+        data = self.getCoreCache().getData()
+        newData = data.copySubgraph()
+        self.collisions.removeNode()
+        self.node().stealChildren(newData)
+        self.node().copyTags(newData)
+        self.collisions = self.find('collisions')
+
+    def _retrieveGridChunk(self):
+        data = self.getGridCache().getData()
+        newData = data.copySubgraph()
+        self.staticGridRoot.node().stealChildren(newData)
+        self.staticGridRoot.node().copyTags(newData)
+        self.staticGridRoot.setClipPlane(base.farCull)
+
+    def _retrieveLargeChunk(self):
+        data = self.getLargeObjectsCache().getData()
+        newData = data.copySubgraph()
+        largeObjects = NodePath(newData)
+        largeObjects.reparentTo(self.allDetails)
+        self.largeObjectsHigh.node().stealChildren(newData.getChild(0))
+        self.largeObjectsHigh.node().copyTags(newData)
+        self.largeObjectsLow.node().stealChildren(newData.getChild(1))
+        self.largeObjectsLow.node().copyTags(newData)
+        for np in self.largeObjectsHigh.findAllMatches('**/+LODNode'):
+            np.setClipPlane(base.farCull)
+
+    def _retrieveAnimChunk(self):
+        data = self.getAnimCache().getData()
+        newData = data.copySubgraph()
+        self.animNode.node().stealChildren(newData)
+        self.animNode.node().copyTags(newData)
 
     def checkCacheValidity(self):
         if base.launcher.isDownloadComplete():
@@ -1218,9 +1290,17 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         DistributedCartesianGrid.DistributedCartesianGrid.handleAvatarZoneChange(self, av, zoneId)
 
     def startCustomEffects(self, interior = False):
+        _timing = self._islandLoadTimingEnabled()
+        _t0 = time.time() if _timing else None
         DistributedGameArea.DistributedGameArea.startCustomEffects(self, interior = False)
+        if _timing:
+            self.notify.info('[island-load-timing] startCustomEffects.envEffects island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
+            _t0 = time.time()
         if self.grass:
             self.grass.start()
+        if _timing:
+            self.notify.info('[island-load-timing] startCustomEffects.grass.start island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
+            _t0 = time.time()
 
         if self.uniqueId == '1142018473.22dxschafe':
             if not self.volcanoEffect:
@@ -1233,6 +1313,8 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         self.updateCustomEffects(self.lastZoneLevel)
         base.cr.timeOfDayManager.setEnvironment(TODGlobals.ENV_DEFAULT)
         self.resumeSFX()
+        if _timing:
+            self.notify.info('[island-load-timing] startCustomEffects.tail island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
 
     def updateCustomEffects(self, level):
         if self.uniqueId == '1142018473.22dxschafe':
