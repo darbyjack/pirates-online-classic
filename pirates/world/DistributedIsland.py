@@ -1,3 +1,4 @@
+import faulthandler
 import gc
 import hashlib
 import os
@@ -296,6 +297,10 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         return 'islandLoadProbe-%s' % getattr(self, 'doId', '?')
 
     def _stopIslandLoadProbe(self):
+        try:
+            faulthandler.cancel_dump_traceback_later()
+        except Exception:
+            pass
         if getattr(self, '_islandLoadProbeState', None) is not None:
             self._islandLoadProbeState = None
             try:
@@ -311,6 +316,13 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             gcStart = None
         self._islandLoadProbeState = {'frames': 0, 'maxMs': 0.0, 'totalMs': 0.0, 'last': time.time(), 'slow': [], 'slowCount': 0, 'objectsStart': self._probeObjectCount(), 'objectsFrame10': None, 'gcStart': gcStart}
         base.taskMgr.add(self._islandLoadProbeTask, self._islandLoadProbeName())
+        # If the post-load stall frame is still running 2s from now,
+        # dump the Python stack so the culprit task/code path is visible
+        # in the log. Cancelled when the probe finishes/stops.
+        try:
+            faulthandler.dump_traceback_later(2.0, repeat=False)
+        except Exception:
+            pass
 
     def _probeObjectCount(self):
         try:
@@ -350,6 +362,10 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                 state['slowCount'], state['slow'][:10],
                 state['objectsStart'], state['objectsFrame10'], self._probeObjectCount(), gcDelta))
             self._islandLoadProbeState = None
+            try:
+                faulthandler.cancel_dump_traceback_later()
+            except Exception:
+                pass
             return Task.done
 
         return Task.cont
