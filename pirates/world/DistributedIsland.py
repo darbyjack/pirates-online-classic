@@ -1,4 +1,6 @@
 import gc
+import hashlib
+import os
 import random
 import re
 import time
@@ -400,6 +402,17 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         return 'islandCachePrefetch-%s' % getattr(self, 'doId', '?')
 
     def _stopIslandCachePrefetch(self):
+        # Bump generation so late async callbacks are ignored, cancel
+        # outstanding loader requests, and stop the sync fallback task.
+        # Already-completed prefetched data is kept for retrieveCacheData.
+        self._islandPrefetchGeneration = getattr(self, '_islandPrefetchGeneration', 0) + 1
+        requests = getattr(self, '_islandPrefetchRequests', None) or {}
+        for request in list(requests.values()):
+            try:
+                base.loader.cancelRequest(request)
+            except Exception:
+                pass
+        self._islandPrefetchRequests = {}
         if getattr(self, '_islandPrefetchPending', None) is not None:
             self._islandPrefetchPending = None
             try:
@@ -410,18 +423,148 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
     def _releaseIslandCacheRecords(self):
         self._stopIslandCachePrefetch()
         self._islandCacheRecords = {}
+        self._prefetchedCacheData = {}
+        hardlinks = getattr(self, '_islandPrefetchHardlinks', None) or {}
+        for dstOs in list(hardlinks.values()):
+            try:
+                os.unlink(dstOs)
+            except Exception:
+                pass
+        self._islandPrefetchHardlinks = {}
+
+    def _islandCacheLogicalName(self, kind):
+        # Mirrors the Filename arguments of get*Cache below. BamCache
+        # stores payloads as md5(logical name) files under its root;
+        # that is what lets us async-load without a blocking lookup().
+        if kind == 'core':
+            return '/%s_%s_core_%s_%s' % (self.name, self.uniqueId, base.launcher.ServerVersion, base.gridDetail)
+        elif kind == 'grid':
+            return '/%s_%s_grid_%s' % (self.name, self.uniqueId, base.gridDetail)
+        elif kind == 'anim':
+            return '/%s_%s_anims_%s' % (self.name, self.uniqueId, base.gridDetail)
+        elif kind == 'large':
+            return '/%s_large_%s' % (self.name, base.gridDetail)
+        return None
+
+    def _islandCacheDataFor(self, kind):
+        if self._islandCachePrefetchEnabled():
+            prefetched = getattr(self, '_prefetchedCacheData', None)
+            if prefetched and kind in prefetched:
+                return prefetched[kind]
+        return self._getIslandCacheRecord(kind).getData()
+
+    def _islandCacheHasData(self, kind, record):
+        if self._islandCachePrefetchEnabled():
+            prefetched = getattr(self, '_prefetchedCacheData', None)
+            if prefetched and kind in prefetched:
+                return True
+        return record.hasData()
+
+    def _issueIslandCacheAsyncLoad(self, kind, generation):
+        # Returns True if issued to the native async loader, False to
+        # fall back to the sync task queue, or None when there is no
+        # cache file to load (cache miss; L0 build path handles it).
+        try:
+            logical = self._islandCacheLogicalName(kind)
+            if logical is None:
+                return None
+            hashName = hashlib.md5(logical.encode('utf-8')).hexdigest()
+            root = base.bamCache.getRoot()
+            src = Filename(root.getFullpath() + '/' + hashName)
+            if not src.exists():
+                return None
+            srcOs = src.toOsSpecific()
+            dstOs = srcOs + '.bam'
+            if not os.path.exists(dstOs):
+                try:
+                    os.link(srcOs, dstOs)
+                except OSError:
+                    try:
+                        os.symlink(srcOs, dstOs)
+                    except Exception:
+                        return False
+            if getattr(self, '_islandPrefetchHardlinks', None) is None:
+                self._islandPrefetchHardlinks = {}
+            self._islandPrefetchHardlinks[kind] = dstOs
+            if getattr(self, '_islandPrefetchIssueTimes', None) is None:
+                self._islandPrefetchIssueTimes = {}
+            self._islandPrefetchIssueTimes[kind] = time.time()
+            dst = Filename.fromOsSpecific(os.path.abspath(dstOs))
+            request = base.loader.loadModel(dst, callback=self._islandCachePrefetchCallback, extraArgs=[kind, generation], okMissing=True)
+            self._islandPrefetchRequests[kind] = request
+            return True
+        except Exception:
+            return False
+
+    def _islandCachePrefetchCallback(self, nodePath, kind, generation):
+        if generation != getattr(self, '_islandPrefetchGeneration', None):
+            return
+        requests = getattr(self, '_islandPrefetchRequests', None)
+        if requests is not None:
+            requests.pop(kind, None)
+        issueTimes = getattr(self, '_islandPrefetchIssueTimes', None) or {}
+        start = issueTimes.pop(kind, None)
+        elapsedMs = (time.time() - start) * 1000.0 if start is not None else -1.0
+        if nodePath is not None:
+            prefetched = getattr(self, '_prefetchedCacheData', None)
+            if prefetched is None:
+                prefetched = {}
+                self._prefetchedCacheData = prefetched
+            prefetched[kind] = nodePath.node()
+            if self._islandLoadTimingEnabled():
+                self.notify.info('[island-cache-prefetch] loaded kind=%s island=%s doId=%s %.1fms remaining=%d' % (kind, getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), elapsedMs, len(getattr(self, '_islandPrefetchRequests', {}))))
+        else:
+            if self._islandLoadTimingEnabled():
+                self.notify.info('[island-cache-prefetch] FAILED kind=%s island=%s doId=%s %.1fms (sync fallback)' % (kind, getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), elapsedMs))
+            self._queueIslandCacheSyncPrefetch(kind)
+        hardlinks = getattr(self, '_islandPrefetchHardlinks', None) or {}
+        dstOs = hardlinks.pop(kind, None)
+        if dstOs is not None:
+            try:
+                os.unlink(dstOs)
+            except Exception:
+                pass
+
+    def _queueIslandCacheSyncPrefetch(self, kind):
+        prefetched = getattr(self, '_prefetchedCacheData', None)
+        if prefetched and kind in prefetched:
+            return
+        if getattr(self, '_islandPrefetchPending', None) is None:
+            self._islandPrefetchPending = []
+            base.taskMgr.add(self._islandCachePrefetchTask, self._islandCachePrefetchName())
+        if kind not in self._islandPrefetchPending:
+            self._islandPrefetchPending.append(kind)
 
     def _startIslandCachePrefetch(self):
         if not self._islandCachePrefetchEnabled():
             return
         self._stopIslandCachePrefetch()
-        # Lazy per-kind ensure inside the task: BamCache.lookup can load
-        # payloads synchronously, so doing all four here would just move
-        # the Level-0 hitch into loadZoneLevel(2).
-        self._islandPrefetchPending = ['core', 'anim', 'large', 'grid']
-        base.taskMgr.add(self._islandCachePrefetchTask, self._islandCachePrefetchName())
+        generation = getattr(self, '_islandPrefetchGeneration', 0)
+        if getattr(self, '_prefetchedCacheData', None) is None:
+            self._prefetchedCacheData = {}
+        self._islandPrefetchRequests = {}
+        self._islandPrefetchIssueTimes = {}
+        try:
+            threadingOk = Thread.isThreadingSupported()
+        except Exception:
+            threadingOk = False
+        for kind in ('core', 'anim', 'large', 'grid'):
+            if kind in self._prefetchedCacheData:
+                continue
+            issued = self._issueIslandCacheAsyncLoad(kind, generation) if threadingOk else False
+            if issued is None:
+                continue
+            elif not issued:
+                self._queueIslandCacheSyncPrefetch(kind)
+        if self._islandLoadTimingEnabled():
+            self.notify.info('[island-cache-prefetch] start island=%s doId=%s async=%s syncPending=%s already=%s' % (
+                getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'),
+                list(getattr(self, '_islandPrefetchRequests', {}).keys()),
+                list(getattr(self, '_islandPrefetchPending', None) or []),
+                list(self._prefetchedCacheData.keys())))
 
     def _islandCachePrefetchTask(self, task):
+        # Sync fallback for kinds the async loader could not take.
         pending = getattr(self, '_islandPrefetchPending', None)
         if not pending:
             return Task.done
@@ -433,11 +576,17 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             if record is None:
                 continue
             try:
-                record.getData()
+                data = record.getData()
             except Exception:
-                pass
+                data = None
+            if data is not None:
+                prefetched = getattr(self, '_prefetchedCacheData', None)
+                if prefetched is None:
+                    prefetched = {}
+                    self._prefetchedCacheData = prefetched
+                prefetched[kind] = data
             if self._islandLoadTimingEnabled():
-                self.notify.info('[island-cache-prefetch] loaded kind=%s island=%s doId=%s %.1fms remaining=%d' % (kind, getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), (time.time() - chunkStart) * 1000.0, len(pending)))
+                self.notify.info('[island-cache-prefetch] loaded-sync kind=%s island=%s doId=%s %.1fms remaining=%d' % (kind, getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), (time.time() - chunkStart) * 1000.0, len(pending)))
         if not pending:
             self._islandPrefetchPending = None
             if self._islandLoadTimingEnabled():
@@ -1245,7 +1394,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             if self._islandCachePrefetchEnabled():
                 self._stopIslandCachePrefetch()
             coreCache = self._getIslandCacheRecord('core')
-            if not coreCache.hasData():
+            if not self._islandCacheHasData('core', coreCache):
                 self._timedIslandCall('buildCacheData', '-', self.buildCacheData)
             else:
                 gridGeomCache = self._getIslandCacheRecord('grid')
@@ -1253,7 +1402,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
                 animCache = self._getIslandCacheRecord('anim')
                 if _precheckTiming:
                     self.notify.info('[island-load-timing] retrievePrecheck island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _precheckStart) * 1000.0))
-                if gridGeomCache.hasData() and largeGeomCache.hasData() and animCache.hasData():
+                if self._islandCacheHasData('grid', gridGeomCache) and self._islandCacheHasData('large', largeGeomCache) and self._islandCacheHasData('anim', animCache):
                     self._timedIslandCall('retrieveCoreChunk', '-', self._retrieveCoreChunk)
                     self._timedIslandCall('retrieveGridChunk', '-', self._retrieveGridChunk)
                     self._timedIslandCall('retrieveLargeChunk', '-', self._retrieveLargeChunk)
@@ -1277,7 +1426,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
     def _retrieveCoreChunk(self):
         _timing = self._islandLoadTimingEnabled()
         _t0 = time.time() if _timing else None
-        data = self._getIslandCacheRecord('core').getData()
+        data = self._islandCacheDataFor('core')
         if _timing:
             self.notify.info('[island-load-timing] retrieveCoreChunk.getData island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
             _t0 = time.time()
@@ -1295,7 +1444,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
     def _retrieveGridChunk(self):
         _timing = self._islandLoadTimingEnabled()
         _t0 = time.time() if _timing else None
-        data = self._getIslandCacheRecord('grid').getData()
+        data = self._islandCacheDataFor('grid')
         if _timing:
             self.notify.info('[island-load-timing] retrieveGridChunk.getData island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
             _t0 = time.time()
@@ -1310,7 +1459,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             self.notify.info('[island-load-timing] retrieveGridChunk.steal island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
 
     def _retrieveLargeChunk(self):
-        data = self._getIslandCacheRecord('large').getData()
+        data = self._islandCacheDataFor('large')
         newData = data.copySubgraph()
         largeObjects = NodePath(newData)
         largeObjects.reparentTo(self.allDetails)
@@ -1322,7 +1471,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             np.setClipPlane(base.farCull)
 
     def _retrieveAnimChunk(self):
-        data = self._getIslandCacheRecord('anim').getData()
+        data = self._islandCacheDataFor('anim')
         newData = data.copySubgraph()
         self.animNode.node().stealChildren(newData)
         self.animNode.node().copyTags(newData)
