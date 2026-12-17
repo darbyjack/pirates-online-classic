@@ -151,6 +151,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
     def delete(self):
         self._stopIslandLoadProbe()
+        self._releaseIslandCacheRecords()
         if getattr(self, 'nametag', None):
             self.nametag.dispose()
             self.nametag = None
@@ -340,6 +341,89 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
         return Task.cont
 
+    # Island cache prefetch/retention (fix/island-approach-freeze):
+    # BamCache records loaded by retrieveCacheData are re-read from disk
+    # on every Level-0 entry (nearly all of its cost). With
+    # `island-cache-prefetch #t`, records are retained on the instance
+    # and their data is loaded spread over frames starting at Level 2,
+    # so Level 0 hits memory instead of disk. Off by default; when off,
+    # record handling is exactly as before.
+    def _islandCachePrefetchEnabled(self):
+        try:
+            return base.config.GetBool('island-cache-prefetch', False)
+        except Exception:
+            return False
+
+    def _ensureIslandCacheRecords(self):
+        records = getattr(self, '_islandCacheRecords', None)
+        if records is None:
+            records = {}
+            self._islandCacheRecords = records
+        getters = {'core': self.getCoreCache, 'grid': self.getGridCache, 'large': self.getLargeObjectsCache, 'anim': self.getAnimCache}
+        for kind, getter in getters.items():
+            if kind not in records:
+                try:
+                    records[kind] = getter()
+                except Exception:
+                    pass
+        return records
+
+    def _getIslandCacheRecord(self, kind):
+        if self._islandCachePrefetchEnabled():
+            records = self._ensureIslandCacheRecords()
+            if kind in records:
+                return records[kind]
+        return {'core': self.getCoreCache, 'grid': self.getGridCache, 'large': self.getLargeObjectsCache, 'anim': self.getAnimCache}[kind]()
+
+    def _islandCachePrefetchName(self):
+        return 'islandCachePrefetch-%s' % getattr(self, 'doId', '?')
+
+    def _stopIslandCachePrefetch(self):
+        if getattr(self, '_islandPrefetchPending', None) is not None:
+            self._islandPrefetchPending = None
+            try:
+                base.taskMgr.remove(self._islandCachePrefetchName())
+            except Exception:
+                pass
+
+    def _releaseIslandCacheRecords(self):
+        self._stopIslandCachePrefetch()
+        self._islandCacheRecords = {}
+
+    def _startIslandCachePrefetch(self):
+        if not self._islandCachePrefetchEnabled():
+            return
+        self._stopIslandCachePrefetch()
+        records = self._ensureIslandCacheRecords()
+        self._islandPrefetchPending = [kind for kind in ('core', 'anim', 'large', 'grid') if kind in records]
+        if self._islandPrefetchPending:
+            base.taskMgr.add(self._islandCachePrefetchTask, self._islandCachePrefetchName())
+
+    def _islandCachePrefetchTask(self, task):
+        pending = getattr(self, '_islandPrefetchPending', None)
+        if not pending:
+            return Task.done
+        records = getattr(self, '_islandCacheRecords', {}) or {}
+        start = time.time()
+        while pending and (time.time() - start) * 1000.0 < 8.0:
+            kind = pending.pop(0)
+            record = records.get(kind)
+            if record is None:
+                continue
+            chunkStart = time.time()
+            try:
+                record.getData()
+            except Exception:
+                pass
+            if self._islandLoadTimingEnabled():
+                self.notify.info('[island-cache-prefetch] loaded kind=%s island=%s doId=%s %.1fms remaining=%d' % (kind, getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?'), (time.time() - chunkStart) * 1000.0, len(pending)))
+        if not pending:
+            self._islandPrefetchPending = None
+            if self._islandLoadTimingEnabled():
+                self.notify.info('[island-cache-prefetch] done island=%s doId=%s' % (getattr(self, 'name', '<unnamed>'), getattr(self, 'doId', '?')))
+            return Task.done
+        return Task.cont
+
     @report(types=['frameCount', 'args'], dConfigParam=['want-connector-report', 'want-jail-report', 'want-island-report'])
     def loadZoneLevel(self, level):
         _timingStart = time.time() if self._islandLoadTimingEnabled() else None
@@ -381,6 +465,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             self._timedIslandCall('setupIslandGeom', level, self.setupIslandGeom)
             self._timedIslandCall('setIslandWaterParameters(True)', level, self.setIslandWaterParameters, True)
             self._timedIslandCall('addToOceanSeapatch', level, self.addToOceanSeapatch)
+            self._startIslandCachePrefetch()
         elif level == 3:
             self.allEnabled = False
             self.loadIslandLowLod()
@@ -422,6 +507,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             self._timedIslandCall('setIslandWaterParameters(False)', level, self.setIslandWaterParameters, False)
             self._timedIslandCall('cleanupTerrain', level, self.cleanupTerrain)
             self._timedIslandCall('loadIslandLowLod', level, self.loadIslandLowLod)
+            self._releaseIslandCacheRecords()
         elif level == 3:
             self.unloadIslandLowLod()
             self.hideName()
@@ -1131,13 +1217,15 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
         if not base.config.GetBool('want-disk-cache', 0):
             self._timedIslandCall('buildCacheData', '-', self.buildCacheData)
         else:
-            coreCache = self.getCoreCache()
+            if self._islandCachePrefetchEnabled():
+                self._stopIslandCachePrefetch()
+            coreCache = self._getIslandCacheRecord('core')
             if not coreCache.hasData():
                 self._timedIslandCall('buildCacheData', '-', self.buildCacheData)
             else:
-                gridGeomCache = self.getGridCache()
-                largeGeomCache = self.getLargeObjectsCache()
-                animCache = self.getAnimCache()
+                gridGeomCache = self._getIslandCacheRecord('grid')
+                largeGeomCache = self._getIslandCacheRecord('large')
+                animCache = self._getIslandCacheRecord('anim')
                 if _precheckTiming:
                     self.notify.info('[island-load-timing] retrievePrecheck island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _precheckStart) * 1000.0))
                 if gridGeomCache.hasData() and largeGeomCache.hasData() and animCache.hasData():
@@ -1164,7 +1252,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
     def _retrieveCoreChunk(self):
         _timing = self._islandLoadTimingEnabled()
         _t0 = time.time() if _timing else None
-        data = self.getCoreCache().getData()
+        data = self._getIslandCacheRecord('core').getData()
         if _timing:
             self.notify.info('[island-load-timing] retrieveCoreChunk.getData island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
             _t0 = time.time()
@@ -1182,7 +1270,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
     def _retrieveGridChunk(self):
         _timing = self._islandLoadTimingEnabled()
         _t0 = time.time() if _timing else None
-        data = self.getGridCache().getData()
+        data = self._getIslandCacheRecord('grid').getData()
         if _timing:
             self.notify.info('[island-load-timing] retrieveGridChunk.getData island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
             _t0 = time.time()
@@ -1197,7 +1285,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             self.notify.info('[island-load-timing] retrieveGridChunk.steal island=%s %.1fms' % (getattr(self, 'name', '<unnamed>'), (time.time() - _t0) * 1000.0))
 
     def _retrieveLargeChunk(self):
-        data = self.getLargeObjectsCache().getData()
+        data = self._getIslandCacheRecord('large').getData()
         newData = data.copySubgraph()
         largeObjects = NodePath(newData)
         largeObjects.reparentTo(self.allDetails)
@@ -1209,7 +1297,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             np.setClipPlane(base.farCull)
 
     def _retrieveAnimChunk(self):
-        data = self.getAnimCache().getData()
+        data = self._getIslandCacheRecord('anim').getData()
         newData = data.copySubgraph()
         self.animNode.node().stealChildren(newData)
         self.animNode.node().copyTags(newData)
