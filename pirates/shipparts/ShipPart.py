@@ -1,5 +1,6 @@
 from panda3d.core import *
 from pirates.piratesbase import PiratesGlobals
+from pirates.ship import ShipTimings
 
 class ShipPart:
     woodBreakSfx = None
@@ -76,15 +77,16 @@ class ShipPart:
         self.zoneLevel = level
 
     def loadZoneLevel(self, level):
-        if level == 0:
-            self.loadHigh()
-            self.unstashDetailCollisions()
-        elif level == 1:
-            self.loadMedium()
-        elif level == 2:
-            self.loadCollisions()
-        elif level == 3:
-            self.loadLow()
+        with ShipTimings.measure('loadZoneLevel[%s]' % level, self):
+            if level == 0:
+                self.loadHigh()
+                self.unstashDetailCollisions()
+            elif level == 1:
+                self.loadMedium()
+            elif level == 2:
+                self.loadCollisions()
+            elif level == 3:
+                self.loadLow()
     
     def unloadZoneLevel(self, level):
         if level == 0:

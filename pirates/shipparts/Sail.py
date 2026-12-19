@@ -10,6 +10,7 @@ from pirates.piratesbase.PiratesGlobals import *
 from pirates.piratesbase import PiratesGlobals
 from pirates.piratesbase import PLocalizer
 from pirates.ship import ShipGlobals
+from pirates.ship import ShipTimings
 from pirates.battle import CannonGlobals
 from pirates.battle import WeaponGlobals
 from pirates.effects.Fire import Fire
@@ -106,6 +107,7 @@ class Sail(NodePath, ShipPart.ShipPart):
         self.createProp()
         self.doReparent()
     
+    @ShipTimings.timed
     def loadModel(self, dna):
         if config.GetBool('disable-ship-geom', 0):
             return
@@ -178,7 +180,8 @@ class Sail(NodePath, ShipPart.ShipPart):
             animName = 'break' + str(i) + 'A'
             self.SailAnimDict[animName] = filePrefix + animName + '_new'
         
-        self.sailActor.loadModel(filePrefix + fileSuffix + '_h')
+        with ShipTimings.measure('model-read-and-bind', self):
+            self.sailActor.loadModel(filePrefix + fileSuffix + '_h')
         self.sailActor.loadAnims(self.SailAnimDict)
         sailNodePrefix = 'sail_%d' % self.dna.posIndex
         self.sailActor.makeSubpart('mast', [
@@ -197,11 +200,12 @@ class Sail(NodePath, ShipPart.ShipPart):
             self.sailActor.findAllMatches('**/%s_a_high' % sailNodePrefix).detach()
             self.sailActor.findAllMatches('**/%s_b_high' % sailNodePrefix).detach()
         
-        self.sailActor.flattenStrong()
-        self.character = self.sailActor.find('**/+Character')
-        self.sailGeom = self.sailActor.find('**/+GeomNode')
-        self.sailGeom.setTransparency(1)
-        self.sailGeom.flattenStrong()
+        with ShipTimings.measure('flatten', self):
+            self.sailActor.flattenStrong()
+            self.character = self.sailActor.find('**/+Character')
+            self.sailGeom = self.sailActor.find('**/+GeomNode')
+            self.sailGeom.setTransparency(1)
+            self.sailGeom.flattenStrong()
         self.sailGeom.node().setPreserved(True)
         if self.dna.baseTeam == PiratesGlobals.NAVY_TEAM:
             self.addNavyColors(random.choice(NavySailDict))
@@ -284,6 +288,7 @@ class Sail(NodePath, ShipPart.ShipPart):
             self.sailActor.removeNode()
             self.sailActor = None
 
+    @ShipTimings.timed
     def loadCollisions(self):
         if config.GetBool('disable-ship-geom', 0):
             return

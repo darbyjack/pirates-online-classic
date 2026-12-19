@@ -72,6 +72,7 @@ from otp.otpbase import OTPRender
 from . import ShipGlobals
 from . import ShipBalance
 from . import ShipFlat
+from . import ShipTimings
 from direct.fsm.StatePush import FunctionCall, AttrSetter
 import random
 import math
@@ -445,6 +446,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
             icon.removeNode()
             icon = None
 
+    @ShipTimings.timed
     def generate(self):
         if self.hasCachedData('DistributedShip'):
             cachedData = self.getCachedData('DistributedShip')
@@ -504,6 +506,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         DistributedMovingObject.generate(self)
         self.shipSunkEvent = self.uniqueName('shipSunk')
 
+    @ShipTimings.timed
     def announceGenerate(self):
         self.miniLog = None
         self.node().getPhysicsObject().setPosition(self.getPos())
@@ -1009,6 +1012,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         self._instantBoard = 1
         self.handleUseKey()
 
+    @ShipTimings.timed
     def setBuildComplete(self):
         self.buildComplete = True
         self.optimizeShip()
@@ -1032,6 +1036,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
 
         self.buildCompleteFunctions = []
 
+    @ShipTimings.timed
     def setMainPartsBuilt(self):
         self.mainPartsBuilt = True
         self.performMainBuiltFunctions()
@@ -1054,6 +1059,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
 
         self.mainBuiltFunctions = []
 
+    @ShipTimings.timed
     def optimizeShip(self):
         if not self.hull or self.optimized:
             self.notify.warning('ship not in a state for optimizing (may already be optimized)')
@@ -2153,6 +2159,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         self.baseMaxTurn = self.maxTurn
         self.maxTurn *= self.baseSpeedMod
 
+    @ShipTimings.timed
     def loadZoneLevel(self, level):
         if level == 0:
             self.zoneOnDeck = self.cr.addInterest(self.getDoId(), PiratesGlobals.ShipZoneOnDeck, self.uniqueName('onDeck'))
@@ -2190,6 +2197,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         self._actorNodeMgr.loadZoneLevel(level)
         messenger.send('zoneLevelChange-%s' % self.getDoId(), [level])
 
+    @ShipTimings.timed
     def unloadZoneLevel(self, level):
         if level == 0:
             if not self.zoneOnDeck:
@@ -2769,6 +2777,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
     def getInventoryId(self):
         return self.inventoryId
 
+    @ShipTimings.timed
     def setShipClass(self, val):
         self.shipClass = val
         messenger.send('setShipClass-%s' % self.getDoId(), [self.shipClass])
@@ -3875,6 +3884,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
             if self.doId in base.shipLogs:
                 del base.shipLogs[self.doId]
 
+    @ShipTimings.timed
     def loadFlat(self):
         if self.flat:
             return
@@ -3905,16 +3915,20 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         if not fileName or logo is not None:
             key = ShipFlat.makeKey(self.root, self.modelClass, hullPrefix, placement,
                                    masts, team, siegeTeam, logo)
-        self.flat = cache.copyTo(key, self.root)
+        with ShipTimings.measure('flat.cache-copy', self):
+            self.flat = cache.copyTo(key, self.root)
         if self.flat is None:
             cache.noteMiss(self.modelClass)
             self.flat = self.root.attachNewNode('Flat')
-            ShipFlat.addHull(self.flat, loader.loadModel(hullPrefix), placement)
-            for _, _, prefix, height, locator in masts:
-                ShipFlat.addMast(self.flat, loader.loadModel(prefix), locator, height, team, logo)
-
-            self.flat.flattenStrong()
-            cache.store(key, self.flat)
+            with ShipTimings.measure('flat.hull', self):
+                ShipFlat.addHull(self.flat, loader.loadModel(hullPrefix), placement)
+            with ShipTimings.measure('flat.masts', self):
+                for _, _, prefix, height, locator in masts:
+                    ShipFlat.addMast(self.flat, loader.loadModel(prefix), locator, height, team, logo)
+            with ShipTimings.measure('flat.flatten', self):
+                self.flat.flattenStrong()
+            with ShipTimings.measure('flat.cache-store', self):
+                cache.store(key, self.flat)
 
         if self.lastZoneLevel == 4 or base.showShipFlats:
             self.root.stash()

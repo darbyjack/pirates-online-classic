@@ -43,6 +43,7 @@ from pirates.battle import BattleManager
 from pirates.battle import DistributedBattleNPC
 from pirates.battle import CombatAnimations
 from pirates.ship import DistributedShip
+from pirates.ship import ShipTimings
 from pirates.ship.ShipFlat import ShipFlatCache
 from pirates.band import DistributedBandMember
 from pirates.cutscene import Cutscene
@@ -418,6 +419,7 @@ class PiratesClientRepository(OTPClientRepository):
     @report(types=['deltaStamp', 'module'], prefix='------', dConfigParam='want-teleport-report')
     def enterPlayingGame(self):
         OTPClientRepository.enterPlayingGame(self)
+        ShipTimings.start()
         self.shipFlatCache.startWarmup()
         if __dev__ and config.GetDouble('want-dev-hotkeys', 0):
 
@@ -461,6 +463,7 @@ class PiratesClientRepository(OTPClientRepository):
     def exitPlayingGame(self):
         self.notify.info('exitPlayingGame')
         self.shipFlatCache.clear()
+        ShipTimings.stop()
         self.loadingScreen.destroy()
         ivalMgr.interrupt()
         self.notify.info('sending clientLogout')

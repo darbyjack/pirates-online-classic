@@ -1,10 +1,12 @@
 from collections import OrderedDict
+from time import perf_counter
 
 from panda3d.core import ConfigVariableInt, Filename, GeomNode, ModelNode, ModelRoot, NodePath, PandaNode
 from panda3d.core import TextureStage, Thread, VirtualFileSystem, getModelPath
 
 from pirates.piratesbase import PiratesGlobals
 from pirates.ship import ShipGlobals
+from pirates.ship import ShipTimings
 from pirates.shipparts import HullDNA, MastDNA
 
 
@@ -93,6 +95,7 @@ class ShipFlatCache:
         self._started = False
         self._task = None
         self._request = None
+        self._requestStarted = None
         self._steps = None
         self._result = None
         self._warmModelClass = None
@@ -134,6 +137,7 @@ class ShipFlatCache:
         self._started = True
         self._preloadParts = preloadParts
         self._task = taskMgr.add(self._advanceWarmup, 'warm-ship-flats', sort=40)
+        ShipTimings.report('login warmup started (part assets %s)' % ('on' if preloadParts else 'off'))
 
     def _advanceWarmup(self, task):
         if self._request is not None or globalClock.getRealTime() - self._lastMiss < 0.25:
@@ -144,6 +148,8 @@ class ShipFlatCache:
             if recipe is None:
                 if not self._preloadParts or self._partsComplete:
                     self._task = None
+                    ShipTimings.report('login warmup complete | %s flat templates | %s part assets' %
+                                       (len(self._templates), len(self._partPoolRefs)))
                     return task.done
                 self._warmModelClass = None
                 self._warmingParts = True
@@ -154,7 +160,8 @@ class ShipFlatCache:
                 self._steps = self._buildWarmTemplate(shipClass, self._warmModelClass, team)
 
         try:
-            work = self._steps.send(self._result)
+            with ShipTimings.measure('warmup.prepare-part' if self._warmingParts else 'warmup.prepare-flat'):
+                work = self._steps.send(self._result)
         except StopIteration:
             self._steps = None
             if self._warmingParts:
@@ -164,14 +171,23 @@ class ShipFlatCache:
             if isinstance(work, NodePath):
                 # The worker flattens a copy of a detached graph. The main
                 # thread leaves that graph alone while the request is pending.
-                self._request = loader.asyncFlattenStrong(work, inPlace=False, callback=self._warmReady)
+                self._requestStarted = perf_counter(), 'flat flatten'
+                with ShipTimings.measure('warmup.submit-flatten'):
+                    self._request = loader.asyncFlattenStrong(work, inPlace=False, callback=self._warmReady)
             elif work is not None:
-                self._request = loader.loadModel(work, allowInstance=self._warmingParts,
-                                                 okMissing=True, priority=-10, callback=self._warmReady)
+                self._requestStarted = perf_counter(), work
+                with ShipTimings.measure('warmup.submit-read'):
+                    self._request = loader.loadModel(work, allowInstance=self._warmingParts,
+                                                     okMissing=True, priority=-10, callback=self._warmReady)
         self._result = None
         return task.cont
 
     def _warmReady(self, result):
+        started, name = self._requestStarted
+        elapsed = (perf_counter() - started) * 1000
+        if elapsed >= 75:
+            ShipTimings.report('async completion %s %.1f ms elapsed' % (name, elapsed))
+        self._requestStarted = None
         self._request = None
         self._result = result
 
@@ -253,6 +269,7 @@ class ShipFlatCache:
             self._request = None
         self._steps = None
         self._result = None
+        self._requestStarted = None
         self._warmingParts = False
 
     def cancelTemplateBuild(self):

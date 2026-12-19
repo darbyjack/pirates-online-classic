@@ -37,7 +37,8 @@ def test_load_flat_reuses_geometry_and_keeps_ship_visibility_independent(shipFla
 
     loader = Mock()
     loader.loadModel.side_effect = loadModel
-    namespace = dict(ShipFlat=shipFlat, loader=loader, PiratesGlobals=shipFlat.PiratesGlobals,
+    namespace = dict(ShipFlat=shipFlat, ShipTimings=shipFlat.ShipTimings,
+                     loader=loader, PiratesGlobals=shipFlat.PiratesGlobals,
                      base=SimpleNamespace(showShipFlats=False))
     exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), 'exec'), namespace)
     loadFlat = namespace['loadFlat']
