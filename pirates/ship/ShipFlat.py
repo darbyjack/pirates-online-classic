@@ -1,6 +1,7 @@
 from collections import OrderedDict
 
-from panda3d.core import ConfigVariableInt, GeomNode, ModelNode, NodePath, PandaNode, TextureStage, Thread
+from panda3d.core import ConfigVariableInt, Filename, GeomNode, ModelNode, ModelRoot, NodePath, PandaNode
+from panda3d.core import TextureStage, Thread, VirtualFileSystem, getModelPath
 
 from pirates.piratesbase import PiratesGlobals
 from pirates.ship import ShipGlobals
@@ -80,11 +81,15 @@ def isVisualOnly(flat):
 
 class ShipFlatCache:
     MaxTemplates = 32
+    MaxPartModels = 384
     WarmShips = ((ShipGlobals.NAVY_PANTHER, PiratesGlobals.NAVY_TEAM),
                  (ShipGlobals.EITC_SEA_VIPER, PiratesGlobals.TRADING_CO_TEAM))
 
     def __init__(self):
         self._templates = OrderedDict()
+        self._partPoolRefs = {}
+        self._partsComplete = False
+        self._warmingParts = False
         self._started = False
         self._task = None
         self._request = None
@@ -118,15 +123,17 @@ class ShipFlatCache:
             self._cancelStep()
 
     def startWarmup(self):
+        preloadParts = config.GetBool('want-ship-part-preload', True)
         if (self._started or not Thread.isThreadingSupported() or
                 ConfigVariableInt('loader-num-threads', 1).getValue() < 1 or
                 not config.GetBool('support-threads', True) or
                 config.GetBool('disable-ship-geom', False)):
             return
 
-        self._started = True
         self._warmShips = iter(self.WarmShips)
-        self._task = taskMgr.doMethodLater(1.0, self._advanceWarmup, 'warm-ship-flats', sort=40)
+        self._started = True
+        self._preloadParts = preloadParts
+        self._task = taskMgr.add(self._advanceWarmup, 'warm-ship-flats', sort=40)
 
     def _advanceWarmup(self, task):
         if self._request is not None or globalClock.getRealTime() - self._lastMiss < 0.25:
@@ -135,29 +142,68 @@ class ShipFlatCache:
         if self._steps is None:
             recipe = next(self._warmShips, None)
             if recipe is None:
-                self._task = None
-                return task.done
-            shipClass, team = recipe
-            self._warmModelClass = ShipGlobals.getModelClass(shipClass)
-            self._steps = self._buildWarmTemplate(shipClass, self._warmModelClass, team)
+                if not self._preloadParts or self._partsComplete:
+                    self._task = None
+                    return task.done
+                self._warmModelClass = None
+                self._warmingParts = True
+                self._steps = self._warmPartModels()
+            else:
+                shipClass, team = recipe
+                self._warmModelClass = ShipGlobals.getModelClass(shipClass)
+                self._steps = self._buildWarmTemplate(shipClass, self._warmModelClass, team)
 
         try:
             work = self._steps.send(self._result)
         except StopIteration:
             self._steps = None
+            if self._warmingParts:
+                self._partsComplete = True
+                self._warmingParts = False
         else:
             if isinstance(work, NodePath):
                 # The worker flattens a copy of a detached graph. The main
                 # thread leaves that graph alone while the request is pending.
                 self._request = loader.asyncFlattenStrong(work, inPlace=False, callback=self._warmReady)
             elif work is not None:
-                self._request = loader.loadModel(work, okMissing=True, priority=-10, callback=self._warmReady)
+                self._request = loader.loadModel(work, allowInstance=self._warmingParts,
+                                                 okMissing=True, priority=-10, callback=self._warmReady)
         self._result = None
         return task.cont
 
     def _warmReady(self, result):
         self._request = None
         self._result = result
+
+    def _warmPartModels(self):
+        vfs = VirtualFileSystem.getGlobalPtr()
+        mastPrefixes = tuple(sorted({prefix.rsplit('/', 1)[-1] for prefix in MastDNA.MastDict.values()}))
+        modelPath = getModelPath()
+        seen = set(self._partPoolRefs)
+
+        # Sails use these models directly when the ship enters their LOD.
+        # Hulls, cabins, wheels and cannon assets are in the ship-parts folder.
+        for directory, prefixes in (('models/char', mastPrefixes), ('models/shipparts', ('',))):
+            for i in range(modelPath.getNumDirectories()):
+                yield
+                files = vfs.scanDirectory(Filename(modelPath.getDirectory(i), directory))
+                if files is None:
+                    continue
+                for file in files:
+                    name = file.getFilename().getBasename()
+                    if not name.endswith('.bam') or not name.startswith(prefixes):
+                        continue
+                    path = directory + '/' + name
+                    if path in seen:
+                        continue
+                    if len(seen) >= self.MaxPartModels:
+                        return
+                    seen.add(path)
+                    model = yield path
+                    if model and isinstance(model.node(), ModelRoot):
+                        # ModelPool collection counts ModelRoot copies. A shallow
+                        # copy keeps the source resident without copying its graph.
+                        self._partPoolRefs[path] = model.node().makeCopy()
 
     def _buildWarmTemplate(self, shipClass, modelClass, team):
         hullPrefix = HullDNA.HullFlatDict.get(modelClass)
@@ -207,6 +253,12 @@ class ShipFlatCache:
             self._request = None
         self._steps = None
         self._result = None
+        self._warmingParts = False
+
+    def cancelTemplateBuild(self):
+        # Raw part assets serve all zones and can finish after world entry.
+        if self._warmModelClass is not None and self._steps is not None:
+            self._cancelStep()
 
     def cancelWarmup(self):
         if self._task is not None:
@@ -217,4 +269,6 @@ class ShipFlatCache:
     def clear(self):
         self.cancelWarmup()
         self._templates.clear()
+        self._partPoolRefs.clear()
+        self._partsComplete = False
         self._started = False

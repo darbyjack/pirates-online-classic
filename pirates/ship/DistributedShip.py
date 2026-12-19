@@ -1242,7 +1242,6 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
 
     @report(types=['frameCount', 'deltaStamp'], dConfigParam=['want-shipboard-report', 'want-shipsink-report'])
     def localAvatarExitShip(self, boardingFlagship = 0):
-        self.cr.shipFlatCache.cancelWarmup()
         self.sendUpdate('leave', [
             self.getDoId()])
         if self.gameFSM:
@@ -1479,11 +1478,6 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
             self.pendingClientSteer = self.cr.relatedObjectMgr.requestObjects([
                 avId], eachCallback = reClientSteer)
             return
-
-        local = getattr(base, 'localAvatar', None)
-        if ((av.isLocal() or getattr(local, 'ship', None) is self) and
-                isinstance(self.getParentObj(), DistributedOceanGrid.DistributedOceanGrid)):
-            self.cr.shipFlatCache.startWarmup()
 
         if av.isLocal() and self.wheel:
             s = MiniLogSentry(self.miniLog, 'clientSteeringBegin', avId)

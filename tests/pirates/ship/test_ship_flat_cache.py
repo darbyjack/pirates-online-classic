@@ -4,7 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from panda3d.core import CardMaker, CollisionNode, NodePath, Texture, loadPrcFileData
+from panda3d.core import CardMaker, CollisionNode, DSearchPath, Filename, ModelRoot, NodePath, Texture
+from panda3d.core import loadPrcFileData
 
 from tests import REPO_ROOT
 
@@ -119,3 +120,27 @@ def test_cache_evicts_old_templates_and_rejects_collision_nodes(shipFlat):
     assert cache.copyTo(4, root) is None
     cache.clear()
     assert cache.copyTo(1, root) is None
+
+
+def test_part_warmup_holds_a_model_pool_reference_without_copying_children(shipFlat, tmp_path, monkeypatch):
+    partDir = tmp_path / 'models' / 'shipparts'
+    partDir.mkdir(parents=True)
+    (partDir / 'wheel.bam').touch()
+    modelPath = DSearchPath()
+    modelPath.appendDirectory(Filename.fromOsSpecific(str(tmp_path)))
+    monkeypatch.setattr(shipFlat, 'getModelPath', lambda: modelPath)
+
+    cache = shipFlat.ShipFlatCache()
+    steps = cache._warmPartModels()
+    assert next(steps) is None
+    assert next(steps) is None
+    assert next(steps) == 'models/shipparts/wheel.bam'
+    source = NodePath(ModelRoot('wheel'))
+    source.attachNewNode('geometry')
+    assert source.node().getModelRefCount() == 1
+    with pytest.raises(StopIteration):
+        steps.send(source)
+    assert source.node().getModelRefCount() == 2
+    assert cache._partPoolRefs['models/shipparts/wheel.bam'].getNumChildren() == 0
+    cache.clear()
+    assert source.node().getModelRefCount() == 1

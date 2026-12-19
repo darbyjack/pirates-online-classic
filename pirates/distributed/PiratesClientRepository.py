@@ -169,7 +169,7 @@ class PiratesClientRepository(OTPClientRepository):
     def _handleShipFlatZoneChange(self, parentId, zoneId):
         av = getattr(base, 'localAvatar', None)
         if av and av.getLocation() != (parentId, zoneId):
-            self.shipFlatCache.cancelWarmup()
+            self.shipFlatCache.cancelTemplateBuild()
 
     def handleAvatarZoneChanged(self, av, gridId, zoneId):
         # Panda's DistributedCartesianGrid only announces grid zone changes
@@ -207,7 +207,7 @@ class PiratesClientRepository(OTPClientRepository):
     @report(types=['frameCount', 'args'], dConfigParam='want-connector-report')
     def setActiveWorld(self, world):
         if self.activeWorld != world:
-            self.shipFlatCache.cancelWarmup()
+            self.shipFlatCache.cancelTemplateBuild()
             self.oldWorld = self.activeWorld
         self.activeWorld = world
 
@@ -418,6 +418,7 @@ class PiratesClientRepository(OTPClientRepository):
     @report(types=['deltaStamp', 'module'], prefix='------', dConfigParam='want-teleport-report')
     def enterPlayingGame(self):
         OTPClientRepository.enterPlayingGame(self)
+        self.shipFlatCache.startWarmup()
         if __dev__ and config.GetDouble('want-dev-hotkeys', 0):
 
             def toggleKraken():
