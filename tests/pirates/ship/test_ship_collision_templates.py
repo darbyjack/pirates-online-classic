@@ -24,6 +24,7 @@ with patch.object(builtins.loader, 'loadFont', Mock()):
     from pirates.shipparts import Mast as mastModule
     from pirates.battle.Cannon import _copyCannonCollisions
     from pirates.shipparts.Mast import _copyMastCollisions
+from pirates.ship import ShipGlobals
 
 
 class BamFakeLoader:
@@ -133,6 +134,31 @@ class CollisionTemplateTests(unittest.TestCase):
         self.assertEqual(structure(again), structure(
             self.fakeLoader.loadModelCopy(
                 'models/shipparts/cannon_zero_collisions')))
+
+
+class CannonIdlePreprocessTests(unittest.TestCase):
+
+    def test_optional_idle_is_registered_only_when_the_asset_exists(self):
+        name = 'models/shipparts/test_cannon'
+        for exists in (False, True):
+            with self.subTest(exists=exists):
+                actor = Mock()
+                resolve = Mock(return_value=exists)
+                vfs = Mock()
+                vfs.getGlobalPtr.return_value.resolveFilename = resolve
+                with (
+                    patch.object(ShipGlobals.Actor, 'Actor', return_value=actor),
+                    patch.object(ShipGlobals, 'VirtualFileSystem', vfs),
+                    patch.dict(ShipGlobals.shipGeoms, {}, clear=True),
+                ):
+                    ShipGlobals.preprocessCannon(name)
+                    self.assertIs(ShipGlobals.shipGeoms[name], actor)
+
+                resolve.assert_called_once()
+                if exists:
+                    actor.loadAnims.assert_called_once_with({'zero': name + '_zero'}, lodName='all')
+                else:
+                    actor.loadAnims.assert_not_called()
 
 
 if __name__ == '__main__':

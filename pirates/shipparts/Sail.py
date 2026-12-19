@@ -1,4 +1,5 @@
 import random
+from functools import lru_cache
 from direct.interval.IntervalGlobal import *
 from direct.distributed.ClockDelta import *
 from direct.gui.DirectGui import *
@@ -20,6 +21,13 @@ from pirates.shipparts import SailDNA
 from pirates.uberdog.UberDogGlobals import InventoryType
 from pirates.shipparts import ShipPart
 from pirates.shipparts import SplattableObject
+
+
+@lru_cache(maxsize=48)
+def _getSailCollisionTemplate(fileName):
+    return loader.loadModelCopy(fileName)
+
+
 NavySailDict = {
     0: [
         2,
@@ -301,9 +309,10 @@ class Sail(NodePath, ShipPart.ShipPart):
         else:
             fileSuffix = 'sail_' + str(self.dna.posIndex)
         filePrefix = self.currPrefix
-        # loadModelCopy, not loadModel: the pooled node must not be
-        # reparented, or the next sail steals this sail's collisions
-        self.collisions = loader.loadModelCopy(filePrefix + 'zero_coll_' + fileSuffix)
+        # Leave the template detached. Tags, masks and collision parenting
+        # belong to the copy made for this sail.
+        template = _getSailCollisionTemplate(filePrefix + 'zero_coll_' + fileSuffix)
+        self.collisions = NodePath(template.node().copySubgraph())
         self.collisions.reparentTo(self.propCollisions)
         self.coll = self.collisions.findAllMatches('**/collision*')
         for c in self.coll:

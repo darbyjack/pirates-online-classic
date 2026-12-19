@@ -140,7 +140,8 @@ class Cannon(ShipPart.ShipPart, NodePath):
         self.hNode = cj2
         self.pivot.reparentTo(self.hNode)
         self.prop.reparentTo(self)
-        self.prop.loop('zero')
+        if 'zero' in self.prop.getAnimNames():
+            self.prop.loop('zero')
         self.recoilIval = self.pivot.scaleInterval(0.4, Vec3(1, 1, 1), startScale = Vec3(1, 0.7, 1), blendType = 'easeOut')
 
     def unloadModel(self):

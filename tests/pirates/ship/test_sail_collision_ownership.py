@@ -45,6 +45,9 @@ class SailCollisionOwnershipTests(_TaskPatchedTestCase):
         super().setUp()
         self._oldLoader = getattr(sailModule, 'loader', None)
         sailModule.loader = BamFakeLoader()
+        sailModule.loader.loadModelCopy = Mock(wraps=sailModule.loader.loadModelCopy)
+        sailModule._getSailCollisionTemplate.cache_clear()
+        self.addCleanup(sailModule._getSailCollisionTemplate.cache_clear)
         self.addCleanup(self._restoreLoader)
 
     def _restoreLoader(self):
@@ -75,6 +78,8 @@ class SailCollisionOwnershipTests(_TaskPatchedTestCase):
         first.loadCollisions()
         second.loadCollisions()
 
+        sailModule.loader.loadModelCopy.assert_called_once_with(
+            'models/char/mainmast_square_zero_coll_sail_0')
         self.assertIsNot(first.collisions, second.collisions)
         self.assertEqual(first.collisions.getParent(), first.propCollisions)
         self.assertEqual(second.collisions.getParent(), second.propCollisions)
