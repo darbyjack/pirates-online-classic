@@ -593,8 +593,10 @@ def main(argv=None):
 
     c = modules['counts']
     log('modules: %d dc client modules, %d localizer, %d panda dynamic, %d worldData (bytecode), '
-        '%d server modules left out' % (len(modules['dc_client_modules']), len(modules['localizer_modules']),
-                                        len(modules['direct_dynamic']), c['world_data'], c['excluded_server']))
+        '%d data modules (bytecode: %s), %d server modules left out' % (
+            len(modules['dc_client_modules']), len(modules['localizer_modules']),
+            len(modules['direct_dynamic']), c['world_data'], len(modules.get('bytecode_modules', ())),
+            ', '.join(modules.get('bytecode_modules', ())), c['excluded_server']))
     if not icon:
         warn('no icon found (looked for %s); the executable gets the default icon'
              % ', '.join(ICON_CANDIDATES[args.os]))
