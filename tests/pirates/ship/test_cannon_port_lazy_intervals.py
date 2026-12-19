@@ -26,6 +26,7 @@ class LazyCannonPortIntervalTests(unittest.TestCase):
         port.collSphereNodePath = None
         fakeProp = Mock()
         fakeProp.getLOD.return_value = NodePath('lod')
+        fakeProp.getAnimNames.return_value = ['Open', 'Close', 'Fire']
         with patch.object(ShipGlobals, 'getActor', return_value=(None, fakeProp)):
             port._loadModel(ShipGlobals.BPCANNON)
         return port, fakeProp
@@ -74,6 +75,24 @@ class LazyCannonPortIntervalTests(unittest.TestCase):
         self.assertIsNotNone(port._closeIval)
         self.assertIsNone(port._openIval)
         port.delete()
+
+    def test_missing_anims_keep_interval_and_collision_timing(self):
+        port, fakeProp = self.makePort()
+        fakeProp.getAnimNames.return_value = []
+        root = NodePath('root')
+        port.collSphereNodePath = root.attachNewNode('sphere')
+        port.collSphereNodePath.stash()
+
+        opening = port._getOpenIval()
+        closing = port._getCloseIval()
+        firing = port._getFireIval()
+        self.assertEqual([ival.getDuration() for ival in (opening, closing, firing)], [1.0] * 3)
+        fakeProp.actorInterval.assert_not_called()
+        self.assertTrue(port.collSphereNodePath.isStashed())
+        opening.finish()
+        self.assertFalse(port.collSphereNodePath.isStashed())
+        closing.finish()
+        self.assertTrue(port.collSphereNodePath.isStashed())
 
     def test_delete_pauses_lazy_intervals_and_bars_replay(self):
         port, fakeProp = self.makePort()

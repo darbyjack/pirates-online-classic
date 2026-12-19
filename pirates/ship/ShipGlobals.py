@@ -7184,6 +7184,18 @@ def preprocessGoliath(task = 0):
     return Task.done
 
 
+def findShipAnimations(name, animations):
+    vfs = VirtualFileSystem.getGlobalPtr()
+    modelPath = getModelPath().getValue()
+    extension = ConfigVariableString('default-model-extension').getValue() or '.bam'
+    found = {}
+    for anim, suffix in animations:
+        path = name + suffix
+        if vfs.resolveFilename(Filename(path + extension), modelPath):
+            found[anim] = path
+    return found
+
+
 def preprocessCannon(name):
     cannon = Actor.Actor()
     cannon.setLODNode()
@@ -7195,11 +7207,9 @@ def preprocessCannon(name):
     cannon.loadModel('%s%s' % (name, '_low'), lodName = 'low')
     # Resolve the optional idle once. In particular, some asset sets have
     # GP_cannon geometry but no GP_cannon_zero animation.
-    idle = name + '_zero'
-    extension = ConfigVariableString('default-model-extension').getValue() or '.bam'
-    if VirtualFileSystem.getGlobalPtr().resolveFilename(Filename(idle + extension),
-                                                        getModelPath().getValue()):
-        cannon.loadAnims({'zero': idle}, lodName='all')
+    anims = findShipAnimations(name, (('zero', '_zero'),))
+    if anims:
+        cannon.loadAnims(anims, lodName='all')
     cannon.findAllMatches('**/+ModelNode').detach()
     shipGeoms[name] = cannon
 
@@ -7207,10 +7217,6 @@ BroadsideAnimDict = (('zero', '_zero'), ('Fire', '_fire'), ('Open', '_open'), ('
 
 
 def preprocessBroadside(name):
-    anims = {}
-    for anim in BroadsideAnimDict:
-        anims[anim[0]] = name + anim[1]
-
     cannon = Actor.Actor()
     cannon.setLODNode()
     cannon.addLOD('hi', 100, 0)
@@ -7219,7 +7225,9 @@ def preprocessBroadside(name):
     cannon.loadModel('%s%s' % (name, '_hi'), lodName = 'hi')
     cannon.loadModel('%s%s' % (name, '_med'), lodName = 'med')
     cannon.loadModel('%s%s' % (name, '_low'), lodName = 'low')
-    cannon.loadAnims(anims, lodName = 'all')
+    anims = findShipAnimations(name, BroadsideAnimDict)
+    if anims:
+        cannon.loadAnims(anims, lodName='all')
     cannon.findAllMatches('**/+ModelNode').detach()
     shipGeoms[name] = cannon
 
