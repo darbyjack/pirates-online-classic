@@ -8,7 +8,24 @@ from direct.interval.IntervalGlobal import *
 from pirates.piratesbase import PLocalizer
 from direct.gui.DirectGui import *
 from pirates.piratesgui.BorderFrame import BorderFrame
+from pirates.piratesgui import MobilePlatform
 from pirates.ship.ShipMeter import ShipMeter
+from direct.directnotify import DirectNotifyGlobal
+
+
+def _missing_decor_tolerated():
+    # Missing decor models are only tolerated in explicitly flagged
+    # Android development builds (packaging sets
+    # poc-allow-missing-decor-models #t in the staged general.prc).
+    # Desktop and iOS keep raising, so real asset regressions there
+    # stay loud instead of being silently replaced with dummy decor.
+    if not MobilePlatform.isAndroid():
+        return False
+    try:
+        config = base.config
+    except NameError:
+        return False
+    return bool(config.GetBool('poc-allow-missing-decor-models', False))
 
 class Item(NodePath):
     
@@ -42,16 +59,30 @@ class Billboard(Item):
 
 
 class Model(Item):
-    
+    notify = DirectNotifyGlobal.directNotify.newCategory('MapDecor')
+
     def __init__(self, name, modelName, scale = 1.0, modelPath = None, *args, **kwargs):
         Item.__init__(self, name, *args, **kwargs)
         self._initModel(modelName, scale, modelPath)
 
     def _initModel(self, modelName, scale, modelPath):
-        if modelPath:
-            geom = loader.loadModel(modelPath).find('**/%s' % modelName)
-        else:
-            geom = loader.loadModel(modelName)
+        # A missing decor model (e.g. island worldmap art not present in
+        # a development resource set) falls through to the dummy/debug
+        # geometry below -- but only in explicitly flagged Android dev
+        # builds (see _missing_decor_tolerated).  Everywhere else the
+        # OSError propagates so missing assets fail loudly.
+        try:
+            if modelPath:
+                geom = loader.loadModel(modelPath).find('**/%s' % modelName)
+            else:
+                geom = loader.loadModel(modelName)
+        except OSError:
+            if not _missing_decor_tolerated():
+                raise
+            self.notify.warning(
+                'missing decor model %r tolerated by Android dev flag; '
+                'using dummy geometry' % (modelPath or modelName,))
+            geom = None
         if geom:
             self.geom = geom.instanceTo(self)
         elif __dev__ and base.config.GetBool('map-islands-debug', 1):
@@ -242,17 +273,28 @@ class TextIsland(Island):
         self.text = Text(name + '-text', nodePath, offset, formattedName, stencilId)
         self.text.reparentTo(self.textScaleNode)
         self.text.setBin('background', 2)
+        # getTightBounds() returns None for a dummy/empty geom (the
+        # tolerated-missing-model dummy from _initModel, Android dev
+        # builds only); fall back to zero bounds so the island label
+        # still places instead of aborting world generation.
+        def _bounds(node):
+            bounds = node.getTightBounds()
+            if bounds is None:
+                zero = Vec3(0)
+                return zero, zero
+            return bounds
+
         if self.getNetTag('islandUid') == '1160614528.73sdnaik':
             mesh = self.geom
-            (t, T) = self.text.getTightBounds()
-            (i, I) = mesh.getTightBounds()
+            (t, T) = _bounds(self.text)
+            (i, I) = _bounds(mesh)
         else:
             mesh = self.geom.find('**/top_mesh')
-            (t, T) = self.text.getTightBounds()
+            (t, T) = _bounds(self.text)
             if not mesh.isEmpty():
-                (i, I) = mesh.getTightBounds()
+                (i, I) = _bounds(mesh)
             else:
-                (i, I) = self.geom.getTightBounds()
+                (i, I) = _bounds(self.geom)
             i *= self.geom.getScale()[0]
             I *= self.geom.getScale()[0]
         self.textScaleNode.setPos(0, (i[1] - I[1]) / 2 - T[2], 0.001)

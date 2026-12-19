@@ -18,6 +18,8 @@ from pirates.piratesbase import MusicManager
 from pirates.piratesbase import PLocalizer
 from pirates.piratesgui.GameOptions import Options
 from pirates.piratesgui import PiratesGuiGlobals
+from pirates.piratesgui import SafeArea
+from pirates.piratesgui import MobilePlatform
 from pirates.shipparts import TextureFlattenManager
 from pirates.piratesbase import PiratesAmbientManager
 from pirates.piratesgui import ScreenshotViewer
@@ -53,6 +55,7 @@ class PiratesBase(OTPBase):
     
     def __init__(self):
         OTPBase.__init__(self)
+        self.safeArea = SafeArea.install(self)
         self.hasEmbedded = hasEmbedded
         self.holidays = {}
         self.saintPatricksDay = base.config.GetBool('test-saint-patricks-day', 0)
@@ -125,9 +128,16 @@ class PiratesBase(OTPBase):
                 break
         
         options.automaticGrapghicsApiSelection(base.pipe)
-        if use_recommended_options:
+        # Desktop GPU recommendations turn off the GLES2 shaders used for sky and water.
+        if use_recommended_options and not MobilePlatform.isMobile():
             options.recommendedOptions(base.pipe, False)
             options.log('Recommended Game Options')
+        if MobilePlatform.isMobile():
+            options.shader = 1
+            # The projected shadow buffer is incomplete on mobile GLES2 and blackens the ground.
+            options.shadow = 0
+            loadPrcFileData('mobile-shadows', 'want-avatar-shadows 0')
+            options.runtime()
         
         overwrite_options = True
         options.verifyOptions(base.pipe, overwrite_options)
@@ -715,6 +725,8 @@ class PiratesBase(OTPBase):
         NametagGlobals.setNametagCard(card, VBase4(-1, 1, -1, 1))
         if self.mouseWatcherNode:
             NametagGlobals.setMouseWatcher(self.mouseWatcherNode)
+        from pirates.piratesgui import TouchTapAssist
+        self.touchTapAssist = TouchTapAssist.install(self)
         
         NametagGlobals.setSpeechBalloon3d(speech3d)
         NametagGlobals.setThoughtBalloon3d(thought3d)

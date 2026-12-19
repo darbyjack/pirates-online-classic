@@ -1,0 +1,34 @@
+# Android build inputs. Update only after rebuilding and revalidating.
+# These are public redistributable tools; patched Panda wheels are built
+# locally by android/build-engine.sh and are not committed.
+# Stock and patched wheels are cached separately (wheels/stock vs
+# wheels/patched) so the two can never be substituted accidentally.
+python-host=3.13.15
+panda3d-host=1.11.0.dev4085+shaderpipeline.388
+panda3d-host-wheel-sha256=5d254d4d9005a41e493c85d765e00e4c25481b1265797d98148b17a5fdb7e10c
+setuptools=84.2.1
+protobuf=7.37.0
+panda3d-android-wheel=https://rdb.name/panda3d-1.11.0-cp313-cp313-android_arm64.whl
+panda3d-android-wheel-sha256=7c72074c16224c1a9f3de8bdca10388ef5d573ae9b8bf368588d4bea1319fc03
+panda3d-android-wheel-x86_64=https://rdb.name/panda3d-1.11.0-cp313-cp313-android_x86_64.whl
+panda3d-android-wheel-x86_64-sha256=98c76ea46bc44284896f4c042f0d1e7fb3b2de1ab2d921629dea3f7b4aa88d0a
+panda3d-source-commit=ec9ea0a93a7de249efea3f41b4fdf878f5e1650b
+panda3d-thirdparty=https://rdb.name/thirdparty-android.tar.gz
+panda3d-thirdparty-sha256=844bd6f77391bb3c1b85209493568764fdf259c5c30a16e96c7414ff62006b7a
+# OpenSSL built per-ABI by android/build-openssl.sh (the thirdparty
+# tarball ships wrong-arch 1.1.1m objects). 3.5 LTS replaces EOL 1.1.1m;
+# headers are installed alongside the libraries. The separate prebuilt
+# CPython tree in thirdparty ships OpenSSL 3.0.15 and is left as-is.
+openssl-source=https://www.openssl.org/source/openssl-3.5.10.tar.gz
+openssl-sha256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
+patchelf=https://github.com/NixOS/patchelf/releases/download/0.18.0/patchelf-0.18.0-x86_64.tar.gz
+patchelf-sha256=ce84f2447fb7a8679e58bc54a20dc2b01b37b5802e12c57eece772a6f14bf3f0
+android-sdk-platform=36
+android-build-tools=36.0.0
+android-ndk=29.0.14206865
+bundletool=1.18.3
+bundletool-sha256=a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
+jdk=17
+# Pure-Python game runtime deps (requests stack + semidbm): pinned
+# with hashes in android/requirements-game.lock, pre-downloaded into
+# the wheel cache and resolved offline at packaging time.

@@ -28,6 +28,7 @@ from pirates.chat.PChatAssistant import PChatAssistant
 from pirates.ship import ShipGlobals
 from pirates.piratesgui import GuiManager
 from pirates.piratesgui import PiratesGuiGlobals
+from pirates.piratesgui import TouchControls
 from pirates.piratesbase import PLocalizer
 from pirates.piratesbase import PiratesGlobals
 from pirates.reputation import ReputationGlobals
@@ -87,6 +88,7 @@ class LocalPirate(DistributedPlayerPirate, LocalAvatar):
             self.setLocalAvatarUsingWeapon(1)
             self.cameraFSM = CameraFSM(self)
             self.guiMgr = GuiManager.GuiManager(self)
+            self.touchControls = None
             self.interestHandles = []
             if base.config.GetBool('debug-local-animMixer', 0):
                 self.animMixer.setVerbose(True)
@@ -356,6 +358,7 @@ class LocalPirate(DistributedPlayerPirate, LocalAvatar):
             self.LocalPirate_deleted
         except:
             self.LocalPirate_deleted = 1
+            self.destroyTouchControls()
             self.guiMgr.delete()
             del self.guiMgr
             self.cameraFSM.cleanup()
@@ -389,6 +392,11 @@ class LocalPirate(DistributedPlayerPirate, LocalAvatar):
         DistributedPlayerPirate.generate(self)
 
     def announceGenerate(self):
+        if TouchControls.shouldEnableTouchControls(base.config):
+            # The Ns corners stay at the raw screen edges (no safe-area
+            # inset or UI scale), matching the controls' hit testing.
+            self.touchControls = TouchControls.TouchControls(
+                base.a2dBottomLeftNs, base.a2dBottomRightNs, self)
         self.invInterest = self.addInterest(2, 'localAvatar-inventory')
         if self.guildId:
             self.cr.guildManager.addInterest(self.guildId, self.uniqueName('guild'))
@@ -480,6 +488,7 @@ class LocalPirate(DistributedPlayerPirate, LocalAvatar):
             self.questStatus.handleInventoryQuestRemoved(questDoId)
 
     def disable(self):
+        self.destroyTouchControls()
         self.ignore('generate-%s' % self.getInventoryId())
         self.ignore('inventoryQuantity-%s-%s' % (self.getInventoryId(), InventoryType.GoldInPocket))
         self.ignore('inventoryQuantity-%s-%s' % (self.getInventoryId(), InventoryType.Dinghy))
@@ -517,6 +526,11 @@ class LocalPirate(DistributedPlayerPirate, LocalAvatar):
         self.cleanupLocalProjectiles()
         messenger.send('localPirateDisabled')
         DistributedPlayerPirate.disable(self)
+
+    def destroyTouchControls(self):
+        if self.touchControls:
+            self.touchControls.destroy()
+            self.touchControls = None
 
     def clearInventoryInterest(self):
         self.removeInterest(self.invInterest, event=self.uniqueName('localAvatar-close-inventory'))

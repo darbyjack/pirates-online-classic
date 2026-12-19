@@ -1,0 +1,1661 @@
+diff --git a/makepanda/makepanda.py b/makepanda/makepanda.py
+index d78766efe..1616440a4 100755
+--- a/makepanda/makepanda.py
++++ b/makepanda/makepanda.py
+@@ -4967,6 +4967,13 @@ if GetTarget() == 'android':
+     TargetAdd('org/panda3d/android/PandaActivity$2.class', opts=OPTS+['DEPENDENCYONLY'], input='PandaActivity.java')
+     TargetAdd('org/panda3d/android/PythonActivity.class', opts=OPTS, input='PythonActivity.java')
+     TargetAdd('org/panda3d/android/PythonActivity$ActivityResultListener.class', opts=OPTS+['DEPENDENCYONLY'], input='PythonActivity.java')
++    # POC host bridge (Pirates Online Classic Android build): nested
++    # classes inside PandaActivity.java (single-file javac), d8 inputs.
++    TargetAdd('org/panda3d/android/PandaActivity$POCAudioFocusListener.class', opts=OPTS+['DEPENDENCYONLY'], input='PandaActivity.java')
++    TargetAdd('org/panda3d/android/PandaActivity$POCInsetsListener.class', opts=OPTS+['DEPENDENCYONLY'], input='PandaActivity.java')
++    TargetAdd('org/panda3d/android/PandaActivity$POCKeyboardEditor.class', opts=OPTS+['DEPENDENCYONLY'], input='PandaActivity.java')
++    TargetAdd('org/panda3d/android/PandaActivity$POCKeyboardEditor$POCKeyboardConnection.class', opts=OPTS+['DEPENDENCYONLY'], input='PandaActivity.java')
++    TargetAdd('org/panda3d/android/PandaActivity$POCSyncRunnable.class', opts=OPTS+['DEPENDENCYONLY'], input='PandaActivity.java')
+ 
+     TargetAdd('classes.dex', input='org/panda3d/android/NativeIStream.class')
+     TargetAdd('classes.dex', input='org/panda3d/android/NativeOStream.class')
+@@ -4975,6 +4982,11 @@ if GetTarget() == 'android':
+     TargetAdd('classes.dex', input='org/panda3d/android/PandaActivity$2.class')
+     TargetAdd('classes.dex', input='org/panda3d/android/PythonActivity.class')
+     TargetAdd('classes.dex', input='org/panda3d/android/PythonActivity$ActivityResultListener.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/PandaActivity$POCAudioFocusListener.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/PandaActivity$POCInsetsListener.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/PandaActivity$POCKeyboardEditor.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/PandaActivity$POCKeyboardEditor$POCKeyboardConnection.class')
++    TargetAdd('classes.dex', input='org/panda3d/android/PandaActivity$POCSyncRunnable.class')
+ 
+     TargetAdd('p3android_composite1.obj', opts=OPTS, input='p3android_composite1.cxx')
+     TargetAdd('libp3android.dll', input='p3android_composite1.obj')
+diff --git a/panda/src/android/PandaActivity.java b/panda/src/android/PandaActivity.java
+index 6c59886be..3b0a9c073 100644
+--- a/panda/src/android/PandaActivity.java
++++ b/panda/src/android/PandaActivity.java
+@@ -18,8 +18,16 @@ import android.content.Intent;
+ import android.content.pm.ActivityInfo;
+ import android.content.pm.PackageManager;
+ import android.content.res.AssetFileDescriptor;
++import android.media.AudioAttributes;
++import android.media.AudioFocusRequest;
++import android.media.AudioManager;
+ import android.net.Uri;
++import android.os.Build;
+ import android.os.ParcelFileDescriptor;
++import android.view.Gravity;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.FrameLayout;
+ import android.widget.Toast;
+ import android.graphics.Bitmap;
+ import android.graphics.BitmapFactory;
+@@ -200,8 +208,393 @@ public class PandaActivity extends NativeActivity {
+ 
+         // Contains our JNI calls.
+         System.loadLibrary("p3android");
++
++        // POC: pre-load the audio plugins into the process namespace.
++        // Panda's DsoLoader dlopens them by plain soname later, which
++        // cannot search the app library directory on Android
++        // (extractNativeLibs=false) and silently falls back to the
++        // null audio manager (or no movie audio).  Loading them here
++        // (classloader namespace) makes the later dlopen resolve.
++        try { System.loadLibrary("p3openal_audio"); } catch (Throwable ignored) {}
++        try { System.loadLibrary("p3ffmpeg"); } catch (Throwable ignored) {}
+     }
+ 
+     private static native long nativeMmap(int fd, long off, long len);
+     private static native void nativeThreadEntry(long ptr, long data);
++
++    // ---- POC host bridge: IME proxy editor, window insets, audio focus ----
++    // Static entry shared by the POC* helper classes.  Events flow
++    // Java -> JNI -> C++ queue -> Python (ctypes drain); syncs flow
++    // Python -> JNI -> pocSyncKeyboard -> UI-thread runnable.
++
++    static PandaActivity sActivity;
++    static POCKeyboardEditor sKeyboardEditor;
++    private AudioFocusRequest pocAudioFocusRequest;
++
++    static native void nativeOnInsets(float top, float left, float bottom, float right);
++    static native void nativeOnAudioFocus(int focusChange);
++    static native void nativeOnImeEvent(long session, int kind, byte[] textUtf8);
++
++    /**
++     * Called from native code (Python thread) to show/update/hide the
++     * proxy IME editor.  session 0 hides the keyboard; a new session
++     * shows it for that DirectEntry; the same session updates text.
++     */
++    public static void pocSyncKeyboard(long session, byte[] textUtf8, boolean obscured) {
++        PandaActivity activity = sActivity;
++        if (activity == null) {
++            return;
++        }
++        activity.runOnUiThread(new POCSyncRunnable(session, textUtf8, obscured));
++    }
++
++    /** Creates the proxy editor and adds it to the decor frame.  UI thread only. */
++    public void pocEnsureKeyboardEditor() {
++        if (sKeyboardEditor != null) {
++            return;
++        }
++        POCKeyboardEditor editor = new POCKeyboardEditor(this);
++        View decor = getWindow().getDecorView();
++        int width = getResources().getDisplayMetrics().widthPixels;
++        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
++                Math.max(320, width * 3 / 5),
++                ViewGroup.LayoutParams.WRAP_CONTENT,
++                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
++        params.topMargin = 24;
++        ((ViewGroup) decor).addView(editor, params);
++        sKeyboardEditor = editor;
++    }
++
++    @Override
++    public void onAttachedToWindow() {
++        super.onAttachedToWindow();
++        sActivity = this;
++        if (Build.VERSION.SDK_INT >= 30) {
++            pocInstallInsets();
++        }
++    }
++
++    // API 30+ only; kept behind the SDK_INT guard in onAttachedToWindow
++    // so older runtimes never verify the WindowInsets references.
++    private void pocInstallInsets() {
++        View decor = getWindow().getDecorView();
++        getWindow().setDecorFitsSystemWindows(false);
++        decor.setOnApplyWindowInsetsListener(new POCInsetsListener());
++        decor.requestApplyInsets();
++    }
++
++    @Override
++    public void onResume() {
++        super.onResume();
++        // Game audio: take focus so calls/notifications duck or pause
++        // us via POCAudioFocusListener instead of mixing over them.
++        AudioManager manager = (AudioManager)
++                getSystemService(AUDIO_SERVICE);
++        if (manager != null && pocAudioFocusRequest == null) {
++            pocAudioFocusRequest = new AudioFocusRequest.Builder(
++                    AudioManager.AUDIOFOCUS_GAIN)
++                    .setAudioAttributes(new AudioAttributes.Builder()
++                            .setUsage(AudioAttributes.USAGE_GAME)
++                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
++                            .build())
++                    .setOnAudioFocusChangeListener(new POCAudioFocusListener())
++                    .build();
++        }
++        if (manager != null && pocAudioFocusRequest != null) {
++            manager.requestAudioFocus(pocAudioFocusRequest);
++        }
++    }
++
++    @Override
++    public void onDestroy() {
++        AudioManager manager = (AudioManager)
++                getSystemService(AUDIO_SERVICE);
++        if (manager != null && pocAudioFocusRequest != null) {
++            manager.abandonAudioFocusRequest(pocAudioFocusRequest);
++        }
++        super.onDestroy();
++    }
++
++    /** Encode as proper UTF-8 bytes for JNI (never CESU-8, so emoji survive). */
++    static byte[] pocUtf8(String text) {
++        try {
++            return text.getBytes("UTF-8");
++        } catch (java.io.UnsupportedEncodingException e) {
++            return new byte[0];  // UTF-8 is guaranteed on Android
++        }
++    }
++
++    static String pocFromUtf8(byte[] bytes) {
++        try {
++            return new String(bytes, "UTF-8");
++        } catch (java.io.UnsupportedEncodingException e) {
++            return "";
++        }
++    }
++
++    // ---- Nested POC host-bridge classes ---------------------------------
++    // Nested (rather than separate .java files) so makepanda's
++    // single-file javac invocation always sees the whole bridge.
++
++    /** Applies a Python->Java keyboard sync on the UI thread. */
++    public static class POCSyncRunnable implements Runnable {
++        private final long session;
++        private final byte[] textUtf8;
++        private final boolean obscured;
++
++        public POCSyncRunnable(long session, byte[] textUtf8, boolean obscured) {
++            this.session = session;
++            this.textUtf8 = textUtf8;
++            this.obscured = obscured;
++        }
++
++        @Override
++        public void run() {
++            PandaActivity activity = PandaActivity.sActivity;
++            if (activity == null) {
++                return;
++            }
++            activity.pocEnsureKeyboardEditor();
++            if (PandaActivity.sKeyboardEditor != null) {
++                PandaActivity.sKeyboardEditor.applySync(
++                        session, pocFromUtf8(textUtf8), obscured);
++            }
++        }
++    }
++
++    /** Forwards audio-focus changes to native (poc-audio-focus-* events). */
++    public static class POCAudioFocusListener
++            implements AudioManager.OnAudioFocusChangeListener {
++        @Override
++        public void onAudioFocusChange(int focusChange) {
++            PandaActivity.nativeOnAudioFocus(focusChange);
++        }
++    }
++
++    /** Reports system-bar / cutout / IME insets to native as fractions. */
++    public static class POCInsetsListener
++            implements android.view.View.OnApplyWindowInsetsListener {
++        @Override
++        public android.view.WindowInsets onApplyWindowInsets(
++                android.view.View view, android.view.WindowInsets insets) {
++            android.graphics.Insets rect = insets.getInsets(
++                    android.view.WindowInsets.Type.systemBars()
++                    | android.view.WindowInsets.Type.displayCutout()
++                    | android.view.WindowInsets.Type.ime());
++            int width = view.getWidth();
++            int height = view.getHeight();
++            if (width > 0 && height > 0) {
++                PandaActivity.nativeOnInsets(
++                        rect.top / (float) height,
++                        rect.left / (float) width,
++                        rect.bottom / (float) height,
++                        rect.right / (float) width);
++            }
++            return insets;
++        }
++    }
++
++    /**
++     * Proxy EditText that owns the soft keyboard (IME) for Panda
++     * DirectEntry fields.  A NativeActivity surface has no focused
++     * input view, so IMEs cannot be shown against it directly; this
++     * visible editor bar (top of the decor frame, like the iOS
++     * build's proxy field) holds IME focus instead.  Every committed
++     * text change is reported to Python as a full-text snapshot; the
++     * Python bridge diffs it against the DirectEntry and replays
++     * synthetic keystrokes, preserving PGEntry cursor, command and
++     * overflow semantics.  Composition is not reported until
++     * committed.
++     */
++    public static class POCKeyboardEditor extends android.widget.EditText
++            implements android.text.TextWatcher,
++            android.widget.EditText.OnEditorActionListener,
++            android.view.View.OnKeyListener,
++            android.view.View.OnFocusChangeListener {
++        // IME event kinds shared with the Python bridge.
++        static final int IME_EDIT = 0;
++        static final int IME_SUBMIT = 1;
++        static final int IME_DISMISS = 2;
++
++        long session = 0;
++        boolean obscured = false;
++        boolean syncing = false;
++        boolean composing = false;
++
++        public POCKeyboardEditor(android.content.Context context) {
++            super(context);
++            setSingleLine(true);
++            setHorizontallyScrolling(true);
++            setVisibility(android.view.View.GONE);
++            setTextColor(0xFFFFFFFF);
++            setHintTextColor(0xFFAAAAAA);
++            setBackgroundColor(0xCC101018);
++            setTextSize(20);
++            setPadding(24, 16, 24, 16);
++            setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
++                    | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
++                    | android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
++            setInputType(android.text.InputType.TYPE_CLASS_TEXT
++                    | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
++            addTextChangedListener(this);
++            setOnEditorActionListener(this);
++            setOnKeyListener(this);
++            setOnFocusChangeListener(this);
++        }
++
++        private void applyInputType() {
++            int type = android.text.InputType.TYPE_CLASS_TEXT
++                    | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
++            if (obscured) {
++                type |= android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;
++            }
++            setInputType(type);
++        }
++
++        /** Called on the UI thread from POCSyncRunnable (originating in Python). */
++        public void applySync(long newSession, String text, boolean newObscured) {
++            if (newSession == 0) {
++                session = 0;
++                hideKeyboard();
++                return;
++            }
++            session = newSession;
++            if (obscured != newObscured) {
++                obscured = newObscured;
++                applyInputType();
++            }
++            syncing = true;
++            try {
++                if (!getText().toString().equals(text)) {
++                    setText(text);
++                }
++                setSelection(getText().length());
++            } finally {
++                syncing = false;
++            }
++            setVisibility(android.view.View.VISIBLE);
++            requestFocus();
++            android.view.inputmethod.InputMethodManager imm =
++                    (android.view.inputmethod.InputMethodManager)
++                    getContext().getSystemService(
++                            android.content.Context.INPUT_METHOD_SERVICE);
++            if (imm != null) {
++                imm.showSoftInput(this,
++                        android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
++            }
++        }
++
++        public void hideKeyboard() {
++            android.view.inputmethod.InputMethodManager imm =
++                    (android.view.inputmethod.InputMethodManager)
++                    getContext().getSystemService(
++                            android.content.Context.INPUT_METHOD_SERVICE);
++            if (imm != null) {
++                imm.hideSoftInputFromWindow(getWindowToken(), 0);
++            }
++            setVisibility(android.view.View.GONE);
++            clearFocus();
++        }
++
++        void setComposing(boolean composing) {
++            this.composing = composing;
++            if (!composing && !syncing && session != 0) {
++                enqueue(IME_EDIT);
++            }
++        }
++
++        private void enqueue(int kind) {
++            PandaActivity.nativeOnImeEvent(session, kind,
++                    pocUtf8(getText().toString()));
++        }
++
++        @Override
++        public android.view.inputmethod.InputConnection onCreateInputConnection(
++                android.view.inputmethod.EditorInfo outAttrs) {
++            return new POCKeyboardConnection(this, true);
++        }
++
++        // TextWatcher: report each committed snapshot (not while composing).
++        @Override
++        public void beforeTextChanged(CharSequence s, int start, int count, int after) {
++        }
++
++        @Override
++        public void onTextChanged(CharSequence s, int start, int before, int count) {
++        }
++
++        @Override
++        public void afterTextChanged(android.text.Editable editable) {
++            if (syncing || composing || session == 0) {
++                return;
++            }
++            enqueue(IME_EDIT);
++        }
++
++        @Override
++        public boolean onEditorAction(android.widget.TextView view, int actionId,
++                                      android.view.KeyEvent event) {
++            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
++                    && session != 0) {
++                enqueue(IME_SUBMIT);
++                return true;
++            }
++            return false;
++        }
++
++        @Override
++        public boolean onKey(android.view.View view, int keyCode,
++                             android.view.KeyEvent event) {
++            if (session == 0
++                    || event.getAction() != android.view.KeyEvent.ACTION_DOWN) {
++                return false;
++            }
++            if (keyCode == android.view.KeyEvent.KEYCODE_ENTER
++                    || keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER) {
++                enqueue(IME_SUBMIT);
++                return true;
++            }
++            if (keyCode == android.view.KeyEvent.KEYCODE_BACK) {
++                enqueue(IME_DISMISS);
++                return true;
++            }
++            return false;
++        }
++
++        @Override
++        public void onFocusChange(android.view.View view, boolean hasFocus) {
++            // Nothing to report: the Python bridge syncs session 0
++            // next frame when the entry loses focus.
++        }
++
++        /** InputConnection tracking composition state for the editor. */
++        public static class POCKeyboardConnection
++                extends android.view.inputmethod.BaseInputConnection {
++            private final POCKeyboardEditor editor;
++
++            public POCKeyboardConnection(POCKeyboardEditor editor, boolean fullEditor) {
++                super(editor, fullEditor);
++                this.editor = editor;
++            }
++
++            @Override
++            public boolean setComposingText(CharSequence text, int newCursorPosition) {
++                editor.setComposing(true);
++                return super.setComposingText(text, newCursorPosition);
++            }
++
++            @Override
++            public boolean finishComposingText() {
++                boolean result = super.finishComposingText();
++                editor.setComposing(false);
++                return result;
++            }
++
++            @Override
++            public boolean commitText(CharSequence text, int newCursorPosition) {
++                editor.setComposing(false);
++                return super.commitText(text, newCursorPosition);
++            }
++        }
++    }
+ }
+diff --git a/panda/src/android/android_main.cxx b/panda/src/android/android_main.cxx
+index 177b9ec43..aae96460e 100644
+--- a/panda/src/android/android_main.cxx
++++ b/panda/src/android/android_main.cxx
+@@ -25,6 +25,7 @@
+ // #define OPENGLES_1 #include "config_androiddisplay.h"
+ 
+ #include <fcntl.h>
++#include <cstdlib>
+ #include <sys/socket.h>
+ #include <arpa/inet.h>
+ 
+@@ -138,6 +139,14 @@ void android_main(struct android_app* app) {
+   const char *data_path = env->GetStringUTFChars(datadir, nullptr);
+ 
+   if (data_path != nullptr) {
++    // Publish the app-private files dir to Python before main()/Py_Initialize
++    // runs, so game bootstrap can set up writable config/log paths before
++    // any graphics window exists. internalDataPath is the same directory.
++    if (activity->internalDataPath != nullptr) {
++      setenv("POC_ANDROID_FILES_DIR", activity->internalDataPath, 1);
++    } else {
++      setenv("POC_ANDROID_FILES_DIR", data_path, 1);
++    }
+     Filename::_internal_data_dir = data_path;
+     android_cat.info() << "Path to data: " << data_path << "\n";
+ 
+@@ -307,5 +316,9 @@ void android_main(struct android_app* app) {
+   }
+ 
+   // Detach the thread before exiting.
+-  activity->vm->DetachCurrentThread();
++  // NOTE: intentionally not detaching the current thread here.  This
++  // code still runs inside the JNI entry point (nativeThreadEntry), and
++  // DetachCurrentThread from within native code aborts the process on
++  // ART ("attempting to detach while still running code") when the app
++  // exits.  The thread terminates immediately after returning to Java.
+ }
+diff --git a/panda/src/android/config_android.cxx b/panda/src/android/config_android.cxx
+index 75b2d42a8..2cf986618 100644
+--- a/panda/src/android/config_android.cxx
++++ b/panda/src/android/config_android.cxx
+@@ -29,6 +29,8 @@ jmethodID jni_PandaActivity_compressBitmap;
+ jmethodID jni_PandaActivity_showToast;
+ jmethodID jni_PandaActivity_setWindowTitle;
+ jmethodID jni_PandaActivity_findLibrary;
++JavaVM *jni_vm = nullptr;
++jmethodID jni_PandaActivity_pocSyncKeyboard;
+ 
+ jclass   jni_BitmapFactory_Options;
+ jfieldID jni_BitmapFactory_Options_outWidth;
+@@ -88,6 +90,12 @@ jint JNI_OnLoad(JavaVM *jvm, void *reserved) {
+   jni_PandaActivity_findLibrary = env->GetMethodID(jni_PandaActivity,
+                    "findLibrary", "(Ljava/lang/String;)Ljava/lang/String;");
+ 
++  // POC host bridge: remember the VM (for ctypes-originated sync
++  // calls that must attach the Python thread) and the sync method.
++  jni_vm = jvm;
++  jni_PandaActivity_pocSyncKeyboard = env->GetStaticMethodID(jni_PandaActivity,
++                   "pocSyncKeyboard", "(J[BZ)V");
++
+   jni_BitmapFactory_Options = env->FindClass("android/graphics/BitmapFactory$Options");
+   jni_BitmapFactory_Options = (jclass) env->NewGlobalRef(jni_BitmapFactory_Options);
+ 
+diff --git a/panda/src/android/config_android.h b/panda/src/android/config_android.h
+index 9ff8b2107..9f476685e 100644
+--- a/panda/src/android/config_android.h
++++ b/panda/src/android/config_android.h
+@@ -35,6 +35,10 @@ extern jmethodID jni_PandaActivity_createBitmap;
+ extern jmethodID jni_PandaActivity_compressBitmap;
+ extern jmethodID jni_PandaActivity_setWindowTitle;
+ extern jmethodID jni_PandaActivity_showToast;
++// POC host bridge (Pirates Online Classic Android build): the JavaVM
++// captured in JNI_OnLoad and PandaActivity.pocSyncKeyboard.
++extern JavaVM *jni_vm;
++extern jmethodID jni_PandaActivity_pocSyncKeyboard;
+ 
+ extern jclass   jni_BitmapFactory_Options;
+ extern jfieldID jni_BitmapFactory_Options_outWidth;
+diff --git a/panda/src/android/jni_PandaActivity.cxx b/panda/src/android/jni_PandaActivity.cxx
+index 4d51e9809..cebb72fc3 100644
+--- a/panda/src/android/jni_PandaActivity.cxx
++++ b/panda/src/android/jni_PandaActivity.cxx
+@@ -15,6 +15,14 @@
+ #include <sys/mman.h>
+ #include <unistd.h>
+ 
++#include "config_android.h"
++#include "throw_event.h"
++
++#include <cstring>
++#include <mutex>
++#include <queue>
++#include <string>
++
+ #if __GNUC__ >= 4
+ #define EXPORT_JNI extern "C" __attribute__((visibility("default")))
+ #else
+@@ -46,3 +54,181 @@ EXPORT_JNI void
+ Java_org_panda3d_android_PandaActivity_nativeThreadEntry(JNIEnv* env, jobject self, jlong func, jlong data) {
+   ((void (*)(void *))(void *)func)((void *)data);
+ }
++
++// ---------------------------------------------------------------------------
++// POC host bridge (Pirates Online Classic Android build):
++// IME event queue, keyboard sync, safe-area fractions, audio focus.
++// Java calls in on the UI thread; Python calls out via ctypes from
++// the Panda thread.  All shared state is mutex-guarded.
++// ---------------------------------------------------------------------------
++
++namespace {
++
++std::mutex g_mutex;
++float g_insets[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // top, left, bottom, right
++bool g_insets_valid = false;
++
++struct ImeEvent {
++  unsigned long long session;
++  int kind;             // 0=edit, 1=submit, 2=dismiss
++  std::string text;     // UTF-8 bytes
++};
++std::queue<ImeEvent> g_ime_queue;
++
++void append_json_escaped(std::string &out, const std::string &text) {
++  static const char hex[] = "0123456789abcdef";
++  for (unsigned char c : text) {
++    if (c == '"') {
++      out += "\\\"";
++    } else if (c == '\\') {
++      out += "\\\\";
++    } else if (c < 0x20) {
++      out += "\\u00";
++      out += hex[(c >> 4) & 0xf];
++      out += hex[c & 0xf];
++    } else {
++      out += (char)c;  // UTF-8 sequences pass through unchanged
++    }
++  }
++}
++
++const char *ime_kind_name(int kind) {
++  switch (kind) {
++    case 1: return "submit";
++    case 2: return "dismiss";
++    default: return "edit";
++  }
++}
++
++}  // namespace
++
++EXPORT_JNI void
++Java_org_panda3d_android_PandaActivity_nativeOnInsets(JNIEnv *env, jclass cls,
++    jfloat top, jfloat left, jfloat bottom, jfloat right) {
++  {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    g_insets[0] = top;
++    g_insets[1] = left;
++    g_insets[2] = bottom;
++    g_insets[3] = right;
++    g_insets_valid = true;
++  }
++  throw_event("poc-insets-changed");
++}
++
++EXPORT_JNI void
++Java_org_panda3d_android_PandaActivity_nativeOnAudioFocus(JNIEnv *env, jclass cls, jint change) {
++  // AUDIOFOCUS_GAIN=1, LOSS=-1, LOSS_TRANSIENT=-2,
++  // LOSS_TRANSIENT_CAN_DUCK=-3.
++  if (change == 1) {
++    throw_event("poc-audio-focus-gain");
++  } else if (change == -3) {
++    throw_event("poc-audio-focus-duck");
++  } else {
++    throw_event("poc-audio-focus-loss");
++  }
++}
++
++EXPORT_JNI void
++Java_org_panda3d_android_PandaActivity_nativeOnImeEvent(JNIEnv *env, jclass cls,
++    jlong session, jint kind, jbyteArray text) {
++  ImeEvent event;
++  event.session = (unsigned long long)session;
++  event.kind = kind;
++  jsize len = env->GetArrayLength(text);
++  if (len > 0) {
++    jbyte *bytes = env->GetByteArrayElements(text, nullptr);
++    if (bytes != nullptr) {
++      event.text.assign((const char *)bytes, (size_t)len);
++      env->ReleaseByteArrayElements(text, bytes, JNI_ABORT);
++    }
++  }
++  std::lock_guard<std::mutex> lock(g_mutex);
++  g_ime_queue.push(std::move(event));
++}
++
++/**
++ * Drains queued IME events as a JSON array string.  The returned
++ * pointer refers to a thread-local buffer valid until the next call
++ * on the same thread; the Python bridge parses it immediately.
++ */
++extern "C" __attribute__((visibility("default")))
++const char *POCAndroidKeyboardDrain() {
++  static thread_local std::string buffer;
++  std::queue<ImeEvent> pending;
++  {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    pending.swap(g_ime_queue);
++  }
++  buffer = "[";
++  bool first = true;
++  while (!pending.empty()) {
++    const ImeEvent &event = pending.front();
++    if (!first) {
++      buffer += ",";
++    }
++    first = false;
++    buffer += "{\"session\":";
++    buffer += std::to_string(event.session);
++    buffer += ",\"kind\":\"";
++    buffer += ime_kind_name(event.kind);
++    buffer += "\",\"text\":\"";
++    append_json_escaped(buffer, event.text);
++    buffer += "\"}";
++    pending.pop();
++  }
++  buffer += "]";
++  return buffer.c_str();
++}
++
++/**
++ * Shows/updates/hides the proxy IME editor.  Called from Python via
++ * ctypes; forwards to PandaActivity.pocSyncKeyboard on the UI thread.
++ */
++extern "C" __attribute__((visibility("default")))
++void POCAndroidKeyboardSync(unsigned long long session, const char *text, int obscured) {
++  if (jni_vm == nullptr || jni_PandaActivity == nullptr
++      || jni_PandaActivity_pocSyncKeyboard == nullptr) {
++    return;
++  }
++  JNIEnv *env = nullptr;
++  bool attached = false;
++  jint status = jni_vm->GetEnv((void **)&env, JNI_VERSION_1_6);
++  if (status == JNI_EDETACHED) {
++    if (jni_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
++      return;
++    }
++    attached = true;
++  } else if (status != JNI_OK || env == nullptr) {
++    return;
++  }
++  size_t len = text != nullptr ? std::strlen(text) : 0;
++  jbyteArray array = env->NewByteArray((jsize)len);
++  if (array != nullptr) {
++    if (len > 0) {
++      env->SetByteArrayRegion(array, 0, (jsize)len, (const jbyte *)text);
++    }
++    env->CallStaticVoidMethod(jni_PandaActivity, jni_PandaActivity_pocSyncKeyboard,
++                              (jlong)session, array, (jboolean)(obscured != 0));
++    env->DeleteLocalRef(array);
++  }
++  if (attached) {
++    jni_vm->DetachCurrentThread();
++  }
++}
++
++/**
++ * Copies the latest safe-area fractions (top, left, bottom, right)
++ * into out4.  Returns 1 when valid values are available, else 0.
++ */
++extern "C" __attribute__((visibility("default")))
++int POCAndroidSafeAreaFractions(float *out4) {
++  std::lock_guard<std::mutex> lock(g_mutex);
++  if (!g_insets_valid) {
++    return 0;
++  }
++  for (int i = 0; i < 4; ++i) {
++    out4[i] = g_insets[i];
++  }
++  return 1;
++}
+diff --git a/panda/src/androiddisplay/androidGraphicsWindow.cxx b/panda/src/androiddisplay/androidGraphicsWindow.cxx
+index 3d66886af..5e2af79e3 100644
+--- a/panda/src/androiddisplay/androidGraphicsWindow.cxx
++++ b/panda/src/androiddisplay/androidGraphicsWindow.cxx
+@@ -26,6 +26,9 @@
+ #include "throw_event.h"
+ #include "nativeWindowHandle.h"
+ 
++#include <cstdlib>
++#include <cstring>
++
+ #include "android_native_app_glue.h"
+ #include <android/window.h>
+ #include <android/log.h>
+@@ -34,6 +37,14 @@ extern IMPORT_CLASS struct android_app* panda_android_app;
+ 
+ TypeHandle AndroidGraphicsWindow::_type_handle;
+ 
++// Set by the Python IME bridge while a DirectEntry owns the native
++// soft keyboard (proxy editor focused).  While true, raw key events
++// are dropped here: the IME already delivered that input to the
++// editor, and the bridge replays it into PGEntry as synthetic
++// keystrokes -- accepting both would double every character from a
++// hardware/Bluetooth keyboard.
++static ConfigVariableBool poc_android_ime_active("poc-android-ime-active", false);
++
+ /**
+  *
+  */
+@@ -47,6 +58,7 @@ AndroidGraphicsWindow(GraphicsEngine *engine, GraphicsPipe *pipe,
+                       GraphicsOutput *host) :
+   GraphicsWindow(engine, pipe, std::move(name), fb_prop, win_prop, flags, gsg, host),
+   _primary_pointer_down(false),
++  _primary_pointer_id(-1),
+   _mouse_button_state(0)
+ {
+   AndroidGraphicsPipe *android_pipe;
+@@ -56,6 +68,10 @@ AndroidGraphicsWindow(GraphicsEngine *engine, GraphicsPipe *pipe,
+   _egl_surface = 0;
+ 
+   _app = panda_android_app;
++  if (_app != nullptr && _app->activity != nullptr &&
++      _app->activity->internalDataPath != nullptr) {
++    setenv("POC_ANDROID_FILES_DIR", _app->activity->internalDataPath, 1);
++  }
+ 
+   PT(GraphicsWindowInputDevice) device = GraphicsWindowInputDevice::pointer_and_keyboard(this, "keyboard_mouse");
+   add_input_device(device);
+@@ -245,6 +261,7 @@ set_properties_now(WindowProperties &properties) {
+  */
+ void AndroidGraphicsWindow::
+ close_window() {
++  cancel_touches();
+   destroy_surface();
+ 
+   if (_gsg != nullptr) {
+@@ -429,19 +446,24 @@ ns_handle_command(int32_t command) {
+       }
+       break;
+     case APP_CMD_CONFIG_CHANGED:
+-      properties.set_size(ANativeWindow_getWidth(_app->window),
+-                          ANativeWindow_getHeight(_app->window));
+-      system_changed_properties(properties);
++      if (_app->window != nullptr) {
++        properties.set_size(ANativeWindow_getWidth(_app->window),
++                            ANativeWindow_getHeight(_app->window));
++        system_changed_properties(properties);
++      }
+       break;
+     case APP_CMD_TERM_WINDOW:
++      cancel_touches();
+       destroy_surface();
+       properties.set_minimized(true);
+       system_changed_properties(properties);
+       break;
+     case APP_CMD_WINDOW_RESIZED:
+-      properties.set_size(ANativeWindow_getWidth(_app->window),
+-                          ANativeWindow_getHeight(_app->window));
+-      system_changed_properties(properties);
++      if (_app->window != nullptr) {
++        properties.set_size(ANativeWindow_getWidth(_app->window),
++                            ANativeWindow_getHeight(_app->window));
++        system_changed_properties(properties);
++      }
+       break;
+     case APP_CMD_WINDOW_REDRAW_NEEDED:
+       break;
+@@ -450,16 +472,32 @@ ns_handle_command(int32_t command) {
+       properties.set_size(_app->contentRect.right - _app->contentRect.left,
+                           _app->contentRect.bottom - _app->contentRect.top);
+       system_changed_properties(properties);*/
++      // The usable content rect changed (eg. IME or system bars);
++      // let Python re-read its WindowInsets fractions and relayout.
++      throw_event("poc-insets-changed");
++      break;
++    case APP_CMD_PAUSE:
++      // Some OEMs pause without a preceding focus loss; emit the same
++      // pause event (Python deduplicates) and drop held touches.
++      throw_event("poc-app-pause");
++      cancel_touches();
++      break;
++    case APP_CMD_RESUME:
++      throw_event("poc-app-resume");
+       break;
+     case APP_CMD_GAINED_FOCUS:
++      throw_event("poc-app-resume");
+       properties.set_foreground(true);
+       system_changed_properties(properties);
+       break;
+     case APP_CMD_LOST_FOCUS:
++      throw_event("poc-app-pause");
++      cancel_touches();
+       properties.set_foreground(false);
+       system_changed_properties(properties);
+       break;
+     case APP_CMD_DESTROY:
++      cancel_touches();
+       close_window();
+       properties.set_open(false);
+       system_changed_properties(properties);
+@@ -489,6 +527,11 @@ handle_input_event(struct android_app* app, AInputEvent *event) {
+  */
+ int32_t AndroidGraphicsWindow::
+ handle_key_event(const AInputEvent *event) {
++  if (poc_android_ime_active) {
++    // Native IME proxy owns the keyboard; see the config variable
++    // declaration at the top of this file.
++    return 1;
++  }
+   /*
+   int32_t meta = AKeyEvent_getMetaState(event);
+   if (meta | AMETA_ALT_ON) {
+@@ -532,115 +575,355 @@ handle_key_event(const AInputEvent *event) {
+   return 1;
+ }
+ 
++/**
++ * Queues one touch contract event for the Python mobile controls.
++ */
++void AndroidGraphicsWindow::
++emit_touch_event(const char *phase, int32_t id, double x, double y) {
++  std::string name = "poc-touch-";
++  name += phase;
++  throw_event(name, id, x, y);
++}
++
++/**
++ * Moves the synthetic mouse pointer outside the window, so releasing the
++ * primary touch on cancellation / focus loss / surface teardown cannot
++ * click a held DirectGUI button at the finger's last position.  Must run
++ * BEFORE button_up(): Panda (and DirectGui) evaluate the release against
++ * the pointer position current when the event is processed, in queue order.
++ */
++void AndroidGraphicsWindow::
++move_pointer_outside_window() {
++  double width = (_app != nullptr && _app->window != nullptr) ?
++    (double)ANativeWindow_getWidth(_app->window) : 1.0;
++  double height = (_app != nullptr && _app->window != nullptr) ?
++    (double)ANativeWindow_getHeight(_app->window) : 1.0;
++  if (width <= 0.0) width = 1.0;
++  if (height <= 0.0) height = 1.0;
++  _input->set_pointer_in_window(-width, -height);
++}
++
++/**
++ * Releases the touch-emulated mouse1 (if down) and forgets the primary
++ * pointer.  Idempotent, and a no-op for a purely hardware-mouse press (no
++ * touch primary is tracked).
++ *
++ * With outside=true (cancellation, focus loss, surface teardown) the
++ * pointer is moved outside the window BEFORE the release, so the release
++ * cannot click a held DirectGUI button at the finger's last position.
++ * With outside=false (a normal finger lift) the release happens at the
++ * finger's final position: moving the pointer out first would clear the
++ * MouseWatcher's current region before it processes the release, and
++ * PGButton would (correctly, from its point of view) see an outside
++ * release and never click.  The caller is responsible for first moving
++ * the pointer to the lift event's final coordinates (see the UP path in
++ * handle_motion_event), since DOWN/MOVE are the only other times the
++ * emulated pointer is positioned.
++ */
++void AndroidGraphicsWindow::
++release_primary_mouse(bool outside_release) {
++  if (_primary_pointer_id == -1 &&
++      (_mouse_button_state & AMOTION_EVENT_BUTTON_PRIMARY) == 0) {
++    return;
++  }
++  if (outside_release) {
++    move_pointer_outside_window();
++  }
++  if ((_mouse_button_state & AMOTION_EVENT_BUTTON_PRIMARY) != 0) {
++    _input->button_up(MouseButton::one());
++    _mouse_button_state &= ~AMOTION_EVENT_BUTTON_PRIMARY;
++  }
++  _primary_pointer_id = -1;
++  _primary_pointer_down = false;
++}
++
++/**
++ * Updates one tracked pointer from an Android MotionEvent and queues its
++ * phase.  Pointer IDs (not indices) are the identity: an index is only a
++ * slot in this one event and shifts when an earlier finger lifts.
++ * Duplicate "begin" for an already-tracked ID (pointer reuse without an
++ * intervening end, or a re-delivered DOWN) degrades to "move"; move/end/
++ * cancel for an unknown ID are dropped.
++ */
++void AndroidGraphicsWindow::
++update_touch_event(const char *phase, const AInputEvent *event, int32_t index) {
++  int32_t pointer_count = AMotionEvent_getPointerCount(event);
++  if (index < 0 || index >= pointer_count) {
++    return;
++  }
++  int32_t tool = AMotionEvent_getToolType(event, index);
++  if (tool != AMOTION_EVENT_TOOL_TYPE_FINGER &&
++      tool != AMOTION_EVENT_TOOL_TYPE_STYLUS) {
++    return;
++  }
++  int32_t id = AMotionEvent_getPointerId(event, index);
++  auto it = _active_touches.find(id);
++  bool is_begin = strcmp(phase, "begin") == 0;
++  bool is_end = strcmp(phase, "end") == 0;
++  bool is_cancel = strcmp(phase, "cancel") == 0;
++  if (it == _active_touches.end() && !is_begin) {
++    return;
++  }
++  double x = (double)AMotionEvent_getX(event, index) - _app->contentRect.left;
++  double y = (double)AMotionEvent_getY(event, index) - _app->contentRect.top;
++  if (is_begin && it != _active_touches.end()) {
++    emit_touch_event("move", id, x, y);
++    it->second = std::make_pair(x, y);
++    return;
++  }
++  if (is_begin || strcmp(phase, "move") == 0) {
++    _active_touches[id] = std::make_pair(x, y);
++  }
++  emit_touch_event(phase, id, x, y);
++  if (is_end || is_cancel) {
++    _active_touches.erase(id);
++  }
++}
++
++/**
++ * Cancels every active touch exactly once, in deterministic ID order, using
++ * each finger's last tracked position, then releases the emulated mouse1
++ * outside the window.  Safe to call repeatedly (focus loss + TERM_WINDOW +
++ * close_window commonly race): later calls find nothing tracked and emit
++ * nothing.
++ */
++void AndroidGraphicsWindow::
++cancel_touches() {
++  for (const auto &touch : _active_touches) {
++    emit_touch_event("cancel", touch.first, touch.second.first, touch.second.second);
++  }
++  _active_touches.clear();
++  release_primary_mouse();
++}
++
+ /**
+  * Processes a motion event.
++ *
++ * Touch pointers (finger/stylus, no hardware buttons) take a dedicated path
++ * that never falls through to the stock tail below: that tail recomputes
++ * mouse1 from the transient index-0 pointer and unconditionally calls
++ * set_pointer_in_window(getX(event,0), getY(event,0)), which would (a) move
++ * the emulated mouse to whatever finger now occupies index 0, (b) silently
++ * transfer mouse1 ownership when the primary finger lifts while others
++ * remain, and (c) overwrite the outside-window position set for a cancel,
++ * re-arming a DirectGUI click on release.  Hardware mouse / scroll / hover
++ * / stylus-button events keep the stock path verbatim.
+  */
+ int32_t AndroidGraphicsWindow::
+ handle_motion_event(const AInputEvent *event) {
+   int32_t action = AMotionEvent_getAction(event);
+   int32_t pointer_index = (action >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+   action &= AMOTION_EVENT_ACTION_MASK;
+-
+-  if (action == AMOTION_EVENT_ACTION_DOWN) {
+-    _primary_pointer_down = true;
+-  }
+-  else if (action == AMOTION_EVENT_ACTION_UP
+-        || action == AMOTION_EVENT_ACTION_CANCEL) {
+-    _primary_pointer_down = false;
++  int32_t pointer_count = AMotionEvent_getPointerCount(event);
++
++  // ACTION_CANCEL ends the whole touch stream.  Cancel once from tracked
++  // state and suppress the stock tail entirely (no button recompute, no
++  // set_pointer_in_window(event,0) after the outside-window release).
++  if (action == AMOTION_EVENT_ACTION_CANCEL) {
++    cancel_touches();
++    return 1;
+   }
+ 
+-  int32_t button_state = AMotionEvent_getButtonState(event);
+-
+-  // Emulate mouse click; as long as the primary pointer is held down,
+-  // and no other mouse button is causing it, the primary mouse button
+-  // is considered depressed.
+-  if (button_state == 0 && _primary_pointer_down &&
+-      action != AMOTION_EVENT_ACTION_BUTTON_RELEASE) {
+-    button_state |= AMOTION_EVENT_BUTTON_PRIMARY;
++  // Is the acting pointer a touch pointer?  For MOVE the acting index is
++  // meaningless (all pointers move), so treat any event while touches are
++  // tracked as a touch event; a mouse MOVE with no touches tracked keeps
++  // the hardware path.
++  int32_t acting_tool = AMOTION_EVENT_TOOL_TYPE_UNKNOWN;
++  if (action == AMOTION_EVENT_ACTION_DOWN ||
++      action == AMOTION_EVENT_ACTION_POINTER_DOWN ||
++      action == AMOTION_EVENT_ACTION_UP ||
++      action == AMOTION_EVENT_ACTION_POINTER_UP) {
++    if (pointer_index >= 0 && pointer_index < pointer_count) {
++      acting_tool = AMotionEvent_getToolType(event, pointer_index);
++    }
++  } else if (pointer_count > 0) {
++    acting_tool = AMotionEvent_getToolType(event, 0);
+   }
+-
+-  int32_t changed = _mouse_button_state ^ button_state;
+-  if (changed != 0) {
+-    if (changed & AMOTION_EVENT_BUTTON_PRIMARY) {
+-      if (button_state & AMOTION_EVENT_BUTTON_PRIMARY) {
+-        _input->button_down(MouseButton::one());
+-      } else {
+-        _input->button_up(MouseButton::one());
++  bool touch_event =
++    acting_tool == AMOTION_EVENT_TOOL_TYPE_FINGER ||
++    acting_tool == AMOTION_EVENT_TOOL_TYPE_STYLUS ||
++    (action == AMOTION_EVENT_ACTION_MOVE && !_active_touches.empty());
++
++  if (!touch_event) {
++    // Hardware mouse / keyboard-adjacent motion: stock Panda behaviour.
++      if (action == AMOTION_EVENT_ACTION_DOWN) {
++        _primary_pointer_down = true;
+       }
+-    }
+-    if (changed & AMOTION_EVENT_BUTTON_SECONDARY) {
+-      if (button_state & AMOTION_EVENT_BUTTON_SECONDARY) {
+-        _input->button_down(MouseButton::three());
+-      } else {
+-        _input->button_up(MouseButton::three());
++      else if (action == AMOTION_EVENT_ACTION_UP
++            || action == AMOTION_EVENT_ACTION_CANCEL) {
++        _primary_pointer_down = false;
+       }
+-    }
+-    if (changed & AMOTION_EVENT_BUTTON_TERTIARY) {
+-      if (button_state & AMOTION_EVENT_BUTTON_TERTIARY) {
+-        _input->button_down(MouseButton::two());
+-      } else {
+-        _input->button_up(MouseButton::two());
++
++      int32_t button_state = AMotionEvent_getButtonState(event);
++
++      // Emulate mouse click; as long as the primary pointer is held down,
++      // and no other mouse button is causing it, the primary mouse button
++      // is considered depressed.
++      if (button_state == 0 && _primary_pointer_down &&
++          action != AMOTION_EVENT_ACTION_BUTTON_RELEASE) {
++        button_state |= AMOTION_EVENT_BUTTON_PRIMARY;
+       }
+-    }
+-    if (changed & AMOTION_EVENT_BUTTON_BACK) {
+-      if (button_state & AMOTION_EVENT_BUTTON_BACK) {
+-        _input->button_down(MouseButton::four());
+-      } else {
+-        _input->button_up(MouseButton::four());
++
++      int32_t changed = _mouse_button_state ^ button_state;
++      if (changed != 0) {
++        if (changed & AMOTION_EVENT_BUTTON_PRIMARY) {
++          if (button_state & AMOTION_EVENT_BUTTON_PRIMARY) {
++            _input->button_down(MouseButton::one());
++          } else {
++            _input->button_up(MouseButton::one());
++          }
++        }
++        if (changed & AMOTION_EVENT_BUTTON_SECONDARY) {
++          if (button_state & AMOTION_EVENT_BUTTON_SECONDARY) {
++            _input->button_down(MouseButton::three());
++          } else {
++            _input->button_up(MouseButton::three());
++          }
++        }
++        if (changed & AMOTION_EVENT_BUTTON_TERTIARY) {
++          if (button_state & AMOTION_EVENT_BUTTON_TERTIARY) {
++            _input->button_down(MouseButton::two());
++          } else {
++            _input->button_up(MouseButton::two());
++          }
++        }
++        if (changed & AMOTION_EVENT_BUTTON_BACK) {
++          if (button_state & AMOTION_EVENT_BUTTON_BACK) {
++            _input->button_down(MouseButton::four());
++          } else {
++            _input->button_up(MouseButton::four());
++          }
++        }
++        if (changed & AMOTION_EVENT_BUTTON_FORWARD) {
++          if (button_state & AMOTION_EVENT_BUTTON_FORWARD) {
++            _input->button_down(MouseButton::five());
++          } else {
++            _input->button_up(MouseButton::five());
++          }
++        }
++        _mouse_button_state = button_state;
+       }
+-    }
+-    if (changed & AMOTION_EVENT_BUTTON_FORWARD) {
+-      if (button_state & AMOTION_EVENT_BUTTON_FORWARD) {
+-        _input->button_down(MouseButton::five());
+-      } else {
+-        _input->button_up(MouseButton::five());
++
++      if (action == AMOTION_EVENT_ACTION_SCROLL) {
++        float v = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_VSCROLL, pointer_index);
++        float h = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HSCROLL, pointer_index);
++
++        if (v > 0.5) {
++          while (v > 0) {
++            _input->button_down(MouseButton::wheel_up());
++            _input->button_up(MouseButton::wheel_up());
++            v -= 1;
++          }
++        }
++        else if (v < 0.5) {
++          while (v < 0) {
++            _input->button_down(MouseButton::wheel_down());
++            _input->button_up(MouseButton::wheel_down());
++            v += 1;
++          }
++        }
++
++        // In my tests the scroll direction is opposite of what the docs indicate,
++        // ie. a positive value is left, not right.
++        if (h > 0.5) {
++          while (h > 0) {
++            _input->button_down(MouseButton::wheel_left());
++            _input->button_up(MouseButton::wheel_left());
++            h -= 1;
++          }
++        }
++        else if (h < 0.5) {
++          while (h < 0) {
++            _input->button_down(MouseButton::wheel_right());
++            _input->button_up(MouseButton::wheel_right());
++            h += 1;
++          }
++        }
+       }
+-    }
+-    _mouse_button_state = button_state;
+-  }
+ 
+-  if (action == AMOTION_EVENT_ACTION_SCROLL) {
+-    float v = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_VSCROLL, pointer_index);
+-    float h = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HSCROLL, pointer_index);
++      float x = AMotionEvent_getX(event, 0) - _app->contentRect.left;
++      float y = AMotionEvent_getY(event, 0) - _app->contentRect.top;
++
++      _input->set_pointer_in_window(x, y);
++  return 1;
++  }
+ 
+-    if (v > 0.5) {
+-      while (v > 0) {
+-        _input->button_down(MouseButton::wheel_up());
+-        _input->button_up(MouseButton::wheel_up());
+-        v -= 1;
++  switch (action) {
++    case AMOTION_EVENT_ACTION_DOWN:
++    case AMOTION_EVENT_ACTION_POINTER_DOWN: {
++      if (pointer_index < 0 || pointer_index >= pointer_count) {
++        cancel_touches();
++        return 1;
+       }
+-    }
+-    else if (v < 0.5) {
+-      while (v < 0) {
+-        _input->button_down(MouseButton::wheel_down());
+-        _input->button_up(MouseButton::wheel_down());
+-        v += 1;
++      int32_t id = AMotionEvent_getPointerId(event, pointer_index);
++      bool already_tracked = _active_touches.find(id) != _active_touches.end();
++      update_touch_event("begin", event, pointer_index);
++      if (!already_tracked && _primary_pointer_id == -1 &&
++          AMotionEvent_getButtonState(event) == 0) {
++        // First finger down owns the emulated mouse.  A stylus/mouse with
++        // real hardware buttons (button_state != 0) must not claim it.
++        _primary_pointer_id = id;
++        _primary_pointer_down = true;
+       }
++      break;
+     }
+-
+-    // In my tests the scroll direction is opposite of what the docs indicate,
+-    // ie. a positive value is left, not right.
+-    if (h > 0.5) {
+-      while (h > 0) {
+-        _input->button_down(MouseButton::wheel_left());
+-        _input->button_up(MouseButton::wheel_left());
+-        h -= 1;
++    case AMOTION_EVENT_ACTION_MOVE:
++      for (int32_t i = 0; i < pointer_count; ++i) {
++        int32_t id = AMotionEvent_getPointerId(event, i);
++        if (_active_touches.find(id) != _active_touches.end()) {
++          update_touch_event("move", event, i);
++        }
+       }
+-    }
+-    else if (h < 0.5) {
+-      while (h < 0) {
+-        _input->button_down(MouseButton::wheel_right());
+-        _input->button_up(MouseButton::wheel_right());
+-        h += 1;
++      break;
++    case AMOTION_EVENT_ACTION_UP:
++    case AMOTION_EVENT_ACTION_POINTER_UP: {
++      if (pointer_index < 0 || pointer_index >= pointer_count) {
++        cancel_touches();
++        return 1;
++      }
++      int32_t id = AMotionEvent_getPointerId(event, pointer_index);
++      bool was_primary = (id == _primary_pointer_id);
++      update_touch_event("end", event, pointer_index);
++      if (was_primary) {
++        // Primary lifted while secondaries may remain: release mouse1 at
++        // the finger's final position (outside=false) so a tap still
++        // clicks the button under it, and do NOT promote a secondary
++        // finger to mouse ownership (it stays a poc-touch pointer only).
++        // Returning here suppresses the stock index-0 tail that would
++        // otherwise teleport the pointer to the remaining finger and
++        // keep mouse1 down.
++        //
++        // The emulated pointer is only repositioned on DOWN/MOVE, so a
++        // finger that lifts at a new spot without an intervening MOVE
++        // would otherwise release mouse1 (and click) at the stale
++        // position.  Correct it to this event's final coordinates
++        // immediately before the release, with nothing queued between.
++        double x = (double)AMotionEvent_getX(event, pointer_index)
++          - _app->contentRect.left;
++        double y = (double)AMotionEvent_getY(event, pointer_index)
++          - _app->contentRect.top;
++        _input->set_pointer_in_window(x, y);
++        release_primary_mouse(false);
+       }
++      return 1;
+     }
++    default:
++      // HOVER_*, SCROLL and BUTTON_* from a touch tooltype: nothing to
++      // emulate (scroll/wheel arrives as hardware mouse, handled above).
++      return 1;
+   }
+ 
+-  float x = AMotionEvent_getX(event, 0) - _app->contentRect.left;
+-  float y = AMotionEvent_getY(event, 0) - _app->contentRect.top;
+-
+-  _input->set_pointer_in_window(x, y);
+-
++  // Keep the emulated mouse on the primary finger's tracked position --
++  // never index 0 -- and press mouse1 only after positioning it, so a
++  // press is not delivered at the previous finger's location.
++  auto primary = _active_touches.find(_primary_pointer_id);
++  if (primary != _active_touches.end()) {
++    _input->set_pointer_in_window(primary->second.first, primary->second.second);
++    if ((_mouse_button_state & AMOTION_EVENT_BUTTON_PRIMARY) == 0) {
++      _input->button_down(MouseButton::one());
++      _mouse_button_state |= AMOTION_EVENT_BUTTON_PRIMARY;
++    }
++  }
+   return 1;
+ }
+ 
+diff --git a/panda/src/androiddisplay/androidGraphicsWindow.h b/panda/src/androiddisplay/androidGraphicsWindow.h
+index 049343482..5ae958352 100644
+--- a/panda/src/androiddisplay/androidGraphicsWindow.h
++++ b/panda/src/androiddisplay/androidGraphicsWindow.h
+@@ -24,6 +24,8 @@
+ #include <android/input.h>
+ #include <android/native_activity.h>
+ #include <android/rect.h>
++#include <map>
++#include <utility>
+ 
+ struct android_app;
+ 
+@@ -62,6 +64,11 @@ private:
+   void ns_handle_command(int32_t command);
+   int32_t handle_key_event(const AInputEvent *event);
+   int32_t handle_motion_event(const AInputEvent *event);
++  void emit_touch_event(const char *phase, int32_t id, double x, double y);
++  void update_touch_event(const char *phase, const AInputEvent *event, int32_t index);
++  void cancel_touches();
++  void move_pointer_outside_window();
++  void release_primary_mouse(bool outside_release = true);
+ 
+   ButtonHandle map_button(int32_t keycode);
+ 
+@@ -72,7 +79,9 @@ private:
+   EGLSurface _egl_surface;
+ 
+   bool _primary_pointer_down;
++  int32_t _primary_pointer_id;
+   int32_t _mouse_button_state;
++  std::map<int32_t, std::pair<double, double>> _active_touches;
+ 
+   GraphicsWindowInputDevice *_input;
+ 
+diff --git a/panda/src/downloader/bioPtr.cxx b/panda/src/downloader/bioPtr.cxx
+index cad4d2a3b..abc496557 100644
+--- a/panda/src/downloader/bioPtr.cxx
++++ b/panda/src/downloader/bioPtr.cxx
+@@ -135,7 +135,15 @@ BioPtr(const URLSpec &url) : _connecting(false) {
+     struct addrinfo hints, *res = nullptr;
+     memset(&hints, 0, sizeof(hints));
+ 
++#ifdef __ANDROID__
++    // Bionic's getaddrinfo rejects AI_V4MAPPED|AI_ADDRCONFIG with
++    // EAI_BADFLAGS ("Invalid value for ai_flags"), which would make every
++    // connection through this path fail on Android.  No flags are needed
++    // for numeric addresses or DNS names on Android.
++    hints.ai_flags = 0;
++#else
+     hints.ai_flags = AI_V4MAPPED | AI_ADDRCONFIG;
++#endif
+     hints.ai_family = support_ipv6 ? AF_UNSPEC : AF_INET;
+     hints.ai_socktype = SOCK_STREAM;
+ 
+diff --git a/panda/src/glstuff/glGeomMunger_src.cxx b/panda/src/glstuff/glGeomMunger_src.cxx
+index ac1ae0249..56831f5e7 100644
+--- a/panda/src/glstuff/glGeomMunger_src.cxx
++++ b/panda/src/glstuff/glGeomMunger_src.cxx
+@@ -12,6 +12,7 @@
+  */
+ 
+ #include "dcast.h"
++#include "geomTristrips.h"
+ 
+ #ifdef OPENGLES
+ #include <atomic>
+@@ -19,6 +20,27 @@
+ static std::atomic_flag warned_downgrade_float64 = ATOMIC_FLAG_INIT;
+ #endif
+ 
++#ifdef OPENGLES_2
++// Android compatibility (Pirates Online Classic, Phase 5): on
++// gfxstream/SwiftShader, indexed GeomTristrips lose triangles past
++// the first per strip -- for multi-strip primitives (the egg2bam
++// layout used by ~all game BAM geometry) and for single-strip
++// [0,1,3,2] cards (char_gui panels, sky dome bands). Data, uploads
++// and draw calls are correct; the triangles vanish between Panda's
++// draw and the driver. Decomposing indexed tristrips to
++// GeomTriangles at premunge (load/prepare) time renders correctly
++// on the same driver. Set poc-convert-indexed-tristrips #f to
++// disable (the old poc-convert-multistrip-tristrips name is kept
++// as an alias read below).
++ConfigVariableBool poc_convert_indexed_tristrips
++("poc-convert-indexed-tristrips", true,
++ "Convert indexed GeomTristrips to GeomTriangles for GLES2 drivers "
++ "that drop strip triangles (POC Android).");
++ConfigVariableBool poc_convert_multistrip_tristrips_alias
++("poc-convert-multistrip-tristrips", true,
++ "Legacy alias for poc-convert-indexed-tristrips.");
++#endif  // OPENGLES_2
++
+ TypeHandle CLP(GeomMunger)::_type_handle;
+ 
+ ALLOC_DELETED_CHAIN_DEF(CLP(GeomMunger));
+@@ -298,6 +320,89 @@ munge_format_impl(const GeomVertexFormat *orig,
+   return format;
+ }
+ 
++/**
++ * GLES2: replace indexed GeomTristrips primitives with their
++ * GeomTriangles decomposition.  No-op on other platforms and when
++ * poc-convert-indexed-tristrips is #f.
++ */
++static void poc_decompose_multistrips(CPT(Geom) &geom,
++                                      CPT(GeomVertexData) &vertex_data) {
++#ifdef OPENGLES_2
++  if (!poc_convert_indexed_tristrips ||
++      !poc_convert_multistrip_tristrips_alias) {
++    return;
++  }
++
++  const auto needs_conversion = [](const GeomPrimitive *prim) {
++    return prim->get_type() == GeomTristrips::get_class_type() &&
++           prim->is_indexed() &&
++           prim->get_index_type() != GeomEnums::NT_uint32;
++  };
++  // NT_uint32 is excluded because decompose_impl produces a
++  // uint16-indexed primitive, which cannot address >64K rows.
++  // (No game BAM uses uint32 indices; census: all NT_uint16.)
++
++  bool any = false;
++  for (int i = 0; i < geom->get_num_primitives(); ++i) {
++    if (needs_conversion(geom->get_primitive(i).p())) {
++      any = true;
++      break;
++    }
++  }
++  if (!any) {
++    return;
++  }
++
++  PT(Geom) new_geom = new Geom(vertex_data);
++  for (int i = 0; i < geom->get_num_primitives(); ++i) {
++    CPT(GeomPrimitive) prim = geom->get_primitive(i);
++    if (needs_conversion(prim.p())) {
++      // decompose() preserves shade model, usage hint and index
++      // type (uint16), expands each strip to triangles with correct
++      // winding, and drops degenerate join triangles.  Vertex data
++      // is shared unchanged, so normals/UVs/colors/animation and
++      // indexed vertex reuse are all preserved.
++      new_geom->add_primitive(prim->decompose());
++    } else {
++      new_geom->add_primitive(prim);
++    }
++  }
++  geom = new_geom;
++#else
++  (void)geom;
++  (void)vertex_data;
++#endif  // OPENGLES_2
++}
++
++/**
++ * Converts a Geom and/or its data as necessary.  On GLES2, additionally
++ * decomposes indexed multi-strip GeomTristrips into GeomTriangles (see
++ * poc_convert_multistrip_tristrips above): affected primitives are the
++ * egg2bam norm in the game assets and lose all but their first triangle
++ * per strip on gfxstream/SwiftShader.  Conversion happens once here, at
++ * premunge (model load / GeomNode prepare) time; the prepared GeomContext
++ * then renders the decomposed primitive for the geom's lifetime.
++ */
++void CLP(GeomMunger)::
++premunge_geom_impl(CPT(Geom) &geom, CPT(GeomVertexData) &vertex_data) {
++  StandardMunger::premunge_geom_impl(geom, vertex_data);
++  poc_decompose_multistrips(geom, vertex_data);
++}
++
++/**
++ * The state-dependent counterpart of premunge_geom_impl.  Lazy
++ * preparation (the normal render path for runtime-built geometry)
++ * goes through munge_geom, so the same conversion must happen here.
++ * munge_geom results are cached per (munger, geom), so conversion
++ * still happens once per geom, not per frame.
++ */
++void CLP(GeomMunger)::
++munge_geom_impl(CPT(Geom) &geom, CPT(GeomVertexData) &vertex_data,
++                Thread *current_thread) {
++  StandardMunger::munge_geom_impl(geom, vertex_data, current_thread);
++  poc_decompose_multistrips(geom, vertex_data);
++}
++
+ /**
+  * Given a source GeomVertexFormat, converts it if necessary to the
+  * appropriate format for rendering.
+diff --git a/panda/src/glstuff/glGeomMunger_src.h b/panda/src/glstuff/glGeomMunger_src.h
+index a3eae7c8b..cd576d9e4 100644
+--- a/panda/src/glstuff/glGeomMunger_src.h
++++ b/panda/src/glstuff/glGeomMunger_src.h
+@@ -39,6 +39,9 @@ protected:
+   virtual CPT(GeomVertexFormat) munge_format_impl(const GeomVertexFormat *orig,
+                                                   const GeomVertexAnimationSpec &animation);
+   virtual CPT(GeomVertexFormat) premunge_format_impl(const GeomVertexFormat *orig);
++  virtual void premunge_geom_impl(CPT(Geom) &geom, CPT(GeomVertexData) &vertex_data);
++  virtual void munge_geom_impl(CPT(Geom) &geom, CPT(GeomVertexData) &vertex_data,
++                               Thread *current_thread);
+ 
+   virtual int compare_to_impl(const GeomMunger *other) const;
+   virtual int geom_compare_to_impl(const GeomMunger *other) const;
+diff --git a/panda/src/glstuff/glGraphicsStateGuardian_src.cxx b/panda/src/glstuff/glGraphicsStateGuardian_src.cxx
+index 0c59c4f89..1d7ed7dde 100644
+--- a/panda/src/glstuff/glGraphicsStateGuardian_src.cxx
++++ b/panda/src/glstuff/glGraphicsStateGuardian_src.cxx
+@@ -346,7 +346,7 @@ uchar_l_to_rgba(unsigned char *dest, const unsigned char *source,
+     dest[0] = source[0];
+     dest[1] = source[0];
+     dest[2] = source[0];
+-    dest[3] = 1;
++    dest[3] = 255;
+     dest += 4;
+     source += 1;
+   }
+@@ -11044,7 +11044,14 @@ get_external_image_format(Texture *tex) const {
+   case Texture::F_rgbm:
+   case Texture::F_rgba8:
+   case Texture::F_rgba12:
++#ifdef OPENGLES
++    // Some ES drivers advertise EXT_texture_format_BGRA8888 but reject
++    // GL_BGRA in texStorage (emulator gfxstream does); always upload RGBA
++    // on ES -- copy_image() swaps BGRA sources for us.
++    return GL_RGBA;
++#else
+     return _supports_bgr ? GL_BGRA : GL_RGBA;
++#endif
+ 
+   case Texture::F_rgba4:
+   case Texture::F_rgba5:
+@@ -11061,27 +11068,29 @@ get_external_image_format(Texture *tex) const {
+ 
+   case Texture::F_luminance:
+ #ifdef OPENGLES
+-    return GL_LUMINANCE;
++    // GLES2 core has no luminance formats (and many drivers lack the OES
++    // extension); upload as RGBA -- copy_image() converts for us.
++    return GL_RGBA;
+ #else
+     return _supports_luminance_texture ? GL_LUMINANCE : GL_RED;
+ #endif
+   case Texture::F_luminance_alphamask:
+   case Texture::F_luminance_alpha:
+ #ifdef OPENGLES
+-    return GL_LUMINANCE_ALPHA;
++    return GL_RGBA;
+ #else
+     return _supports_luminance_texture ? GL_LUMINANCE_ALPHA : GL_RG;
+ #endif
+ 
+   case Texture::F_sluminance:
+ #ifdef OPENGLES
+-    return GL_LUMINANCE;
++    return GL_RGBA;
+ #else
+     return _supports_luminance_texture ? GL_LUMINANCE : GL_RGB;
+ #endif
+   case Texture::F_sluminance_alpha:
+ #ifdef OPENGLES
+-    return GL_LUMINANCE_ALPHA;
++    return GL_RGBA;
+ #else
+     return _supports_luminance_texture ? GL_LUMINANCE_ALPHA : GL_RGBA;
+ #endif
+@@ -11583,7 +11592,14 @@ get_internal_image_format(Texture *tex, bool force_sized) const {
+ #ifdef OPENGLES
+     {
+       // In OpenGL ES, the internal format must match the external format.
+-      return _supports_bgr ? GL_BGRA : GL_RGBA;
++      // Return a sized format when one is forced (immutable texStorage
++      // rejects unsized GL_RGBA with GL_INVALID_ENUM on ES2, leaving the
++      // texture incomplete and sampling opaque black).
++      if (force_sized) {
++        return GL_RGBA8;
++      } else {
++        return GL_RGBA;
++      }
+     }
+ #else
+     if (component_type == Texture::T_unsigned_short) {
+@@ -11602,9 +11618,9 @@ get_internal_image_format(Texture *tex, bool force_sized) const {
+ 
+ #ifdef OPENGLES
+   case Texture::F_rgba8:
+-    return _supports_bgr ? GL_BGRA : GL_RGBA8_OES;
++    return GL_RGBA8_OES;
+   case Texture::F_rgba12:
+-    return _supports_bgr ? GL_BGRA : (force_sized ? GL_RGBA8 : GL_RGBA);
++    return force_sized ? GL_RGBA8 : GL_RGBA;
+ #else
+   case Texture::F_rgba8:
+     if (Texture::is_unsigned(component_type)) {
+@@ -11799,7 +11815,7 @@ get_internal_image_format(Texture *tex, bool force_sized) const {
+ 
+   case Texture::F_luminance:
+ #ifdef OPENGLES
+-    return force_sized ? GL_LUMINANCE8 : GL_LUMINANCE;
++    return GL_RGBA8;
+ #else
+     if (_supports_luminance_texture) {
+       switch (component_type) {
+@@ -11830,7 +11846,7 @@ get_internal_image_format(Texture *tex, bool force_sized) const {
+   case Texture::F_luminance_alpha:
+   case Texture::F_luminance_alphamask:
+ #ifdef OPENGLES
+-    return force_sized ? GL_LUMINANCE8_ALPHA8 : GL_LUMINANCE_ALPHA;
++    return GL_RGBA8;
+ #else
+     if (_supports_luminance_texture) {
+       switch (component_type) {
+@@ -11870,6 +11886,14 @@ get_internal_image_format(Texture *tex, bool force_sized) const {
+   case Texture::F_srgb_alpha:
+     return _supports_texture_srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8;
+ #endif
++#ifdef OPENGLES
++  case Texture::F_sluminance:
++  case Texture::F_sluminance_alpha:
++    // External format is GL_RGBA on ES (see get_external_image_format);
++    // the internal format must be sized RGBA to match, not fall through
++    // to the RGB default below (GL_INVALID_OPERATION on ES2).
++    return GL_RGBA8;
++#endif
+ #ifndef OPENGLES
+   case Texture::F_sluminance:
+     return _core_profile ? GL_SRGB8 : GL_SLUMINANCE8;
+diff --git a/pandatool/src/deploy-stub/android_main.cxx b/pandatool/src/deploy-stub/android_main.cxx
+index d0b0e7d3b..3adb6bb9b 100644
+--- a/pandatool/src/deploy-stub/android_main.cxx
++++ b/pandatool/src/deploy-stub/android_main.cxx
+@@ -27,6 +27,9 @@
+ #include <sys/mman.h>
+ #include <android/log.h>
+ 
++#include <cstdlib>
++#include <string>
++#include <thread>
+ // Leave room for future expansion.
+ #define MAX_NUM_POINTERS 24
+ 
+@@ -144,6 +147,15 @@ void android_main(struct android_app *app) {
+   const char *data_path = env->GetStringUTFChars(datadir, nullptr);
+ 
+   if (data_path != nullptr) {
++    // Publish the app-private files dir to Python before the frozen
++    // interpreter starts, so game bootstrap can set up writable
++    // config/log paths before any graphics window exists.
++    if (activity->internalDataPath != nullptr) {
++      setenv("POC_ANDROID_FILES_DIR", activity->internalDataPath, 1);
++    } else {
++      std::string files_path = std::string(data_path) + "/files";
++      setenv("POC_ANDROID_FILES_DIR", files_path.c_str(), 1);
++    }
+     Filename::_internal_data_dir = data_path;
+     android_cat.info() << "Path to data: " << data_path << "\n";
+ 
+@@ -391,7 +403,11 @@ void android_main(struct android_app *app) {
+   }
+ 
+   // Detach the thread before exiting.
+-  activity->vm->DetachCurrentThread();
++  // NOTE: intentionally not detaching the current thread here.  This
++  // code still runs inside the JNI entry point (nativeThreadEntry), and
++  // DetachCurrentThread from within native code aborts the process on
++  // ART ("attempting to detach while still running code") when the app
++  // exits.  The thread terminates immediately after returning to Java.
+ 
+   _exit(0);
+ }

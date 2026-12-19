@@ -717,7 +717,7 @@ class BattleAvatarGameFSM(FSM.FSM):
             hitFrame = 15
             if curFrame is None:
                 return task.cont
-            
+
             if lastFrame < hitFrame and curFrame >= hitFrame:
                 base.playSfx(self.hammerSfx, node = self.av)
             
