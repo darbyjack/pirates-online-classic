@@ -113,6 +113,7 @@ class CachedShipData(CachedDOData):
         self.sailProjectors = sailProjectors
         self.locators = locators
 
+    @ShipTimings.timed
     def flush(self):
         if self.broadside:
             for side in self.broadside[0]:
@@ -875,6 +876,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         self.textEffects = []
         self.speedUpdate.destroy()
 
+    @ShipTimings.timed
     def delete(self):
         if getattr(self, 'nametag', None):
             self.nametag.dispose()

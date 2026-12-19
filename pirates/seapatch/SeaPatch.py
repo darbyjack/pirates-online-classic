@@ -9,6 +9,7 @@ from libpirates.SeaPatchNode import SeaPatchNode
 from direct.directnotify.DirectNotifyGlobal import directNotify
 from direct.showbase.DirectObject import DirectObject
 from pirates.piratesbase import PiratesGlobals
+from pirates.ship import ShipTimings
 from direct.showbase.DirectObject import DirectObject
 from otp.otpbase import OTPRender
 from pirates.seapatch.Reflection import Reflection
@@ -685,6 +686,7 @@ class SeaPatch(Water):
         self.cacheUpdateTimeInSeconds = cacheUpdateTimeInSeconds
         taskMgr.add(self.maintenanceTask, self.maintenanceTaskName, priority = taskPriority)
 
+    @ShipTimings.timed
     def maintenanceFunction(self):
         models_freed = 1
         textures_freed = 1

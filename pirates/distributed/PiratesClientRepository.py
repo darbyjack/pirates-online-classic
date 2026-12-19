@@ -704,6 +704,13 @@ class PiratesClientRepository(OTPClientRepository):
         doId = di.getUint32()
         self.deleteObject(doId)
 
+    def disableDoId(self, doId, ownerView=False):
+        if ShipTimings.isActive():
+            objects = self.doId2ownerView if ownerView else self.doId2do
+            with ShipTimings.measure('leave-interest', objects.get(doId)):
+                return OTPClientRepository.disableDoId(self, doId, ownerView)
+        return OTPClientRepository.disableDoId(self, doId, ownerView)
+
     def deleteObject(self, doId, ownerView = False):
         if doId in self.doId2do:
             obj = self.doId2do[doId]

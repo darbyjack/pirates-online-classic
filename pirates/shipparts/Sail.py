@@ -89,6 +89,7 @@ class Sail(NodePath, ShipPart.ShipPart):
             cls.holeCard = loader.loadModel('models/effects/battleEffects')
             cls.logoCard = loader.loadModel('models/textureCards/sailLogo')
     
+    @ShipTimings.timed
     def delete(self):
         if self.cr:
             base.textureFlattenMgr.clearSail(self)
