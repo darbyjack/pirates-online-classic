@@ -2,7 +2,8 @@ import builtins
 import unittest
 from unittest.mock import Mock, patch
 
-from panda3d.core import BamFile, CollisionNode, CollisionPolygon, CollisionSphere, Filename, NodePath, VirtualFileSystem, loadPrcFile, loadPrcFileData
+from panda3d.core import AnimBundle, AnimBundleNode, BamFile, CollisionNode, CollisionPolygon, CollisionSphere
+from panda3d.core import Filename, NodePath, VirtualFileSystem, loadPrcFile, loadPrcFileData
 
 loadPrcFile('config/general.prc')
 loadPrcFile('config/dev.prc')
@@ -146,9 +147,13 @@ class CannonIdlePreprocessTests(unittest.TestCase):
                 resolve = Mock(return_value=exists)
                 vfs = Mock()
                 vfs.getGlobalPtr.return_value.resolveFilename = resolve
+                idle = NodePath(AnimBundleNode('zero', AnimBundle('zero', 1, 1)))
+                fakeLoader = Mock()
+                fakeLoader.loadModel.return_value = idle
                 with (
                     patch.object(ShipGlobals.Actor, 'Actor', return_value=actor),
                     patch.object(ShipGlobals, 'VirtualFileSystem', vfs),
+                    patch.object(ShipGlobals, 'loader', fakeLoader, create=True),
                     patch.dict(ShipGlobals.shipGeoms, {}, clear=True),
                 ):
                     ShipGlobals.preprocessCannon(name)
@@ -156,8 +161,10 @@ class CannonIdlePreprocessTests(unittest.TestCase):
 
                 resolve.assert_called_once()
                 if exists:
-                    actor.loadAnims.assert_called_once_with({'zero': name + '_zero'}, lodName='all')
+                    fakeLoader.loadModel.assert_called_once()
+                    actor.loadAnims.assert_called_once_with({'zero': idle}, lodName='all')
                 else:
+                    fakeLoader.loadModel.assert_not_called()
                     actor.loadAnims.assert_not_called()
 
 

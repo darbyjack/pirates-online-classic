@@ -7209,6 +7209,12 @@ def preprocessCannon(name):
     # GP_cannon geometry but no GP_cannon_zero animation.
     anims = findShipAnimations(name, (('zero', '_zero'),))
     if anims:
+        # Store the animation bundle on the template so copied actors bind
+        # their own joints without resolving the same file for each cannon.
+        idle = loader.loadModel(anims['zero'], loaderOptions=Actor.Actor.animLoaderOptions,
+                                okMissing=True)
+        if idle and (isinstance(idle.node(), AnimBundleNode) or idle.find('**/+AnimBundleNode')):
+            anims['zero'] = idle
         cannon.loadAnims(anims, lodName='all')
     cannon.findAllMatches('**/+ModelNode').detach()
     shipGeoms[name] = cannon
