@@ -1,5 +1,7 @@
 from contextlib import contextmanager
 from functools import wraps
+import gc
+from threading import get_ident
 from time import perf_counter
 
 from panda3d.core import ConfigVariableBool, ConfigVariableDouble
@@ -8,10 +10,13 @@ from panda3d.core import ConfigVariableBool, ConfigVariableDouble
 Enabled = ConfigVariableBool('want-ship-timings', True)
 SlowFrameMs = ConfigVariableDouble('ship-timing-frame-ms', 25)
 _task = None
+_threadId = None
 _lastFrame = None
 _lastUnattributed = float('-inf')
 _totals = {}
 _slowest = []
+_children = []
+_gcStarted = None
 
 
 def report(message):
@@ -21,24 +26,47 @@ def report(message):
 
 @contextmanager
 def measure(stage, obj=None):
-    if _task is None:
+    if _threadId != get_ident():
         yield
         return
 
+    children = _children
+    children.append(0.0)
     started = perf_counter()
     try:
         yield
     finally:
         elapsed = (perf_counter() - started) * 1000
-        if obj is not None:
-            stage = '%s.%s' % (type(obj).__name__, stage)
-        count, total = _totals.get(stage, (0, 0.0))
-        _totals[stage] = count + 1, total + elapsed
-        if len(_slowest) < 6 or elapsed > _slowest[-1][0]:
-            objId = getattr(obj, 'doId', None)
-            _slowest.append((elapsed, stage, objId))
-            _slowest.sort(key=lambda sample: sample[0], reverse=True)
-            del _slowest[6:]
+        nested = children.pop()
+        if children is _children:
+            _record(stage, obj, elapsed, nested)
+
+
+def _record(stage, obj, elapsed, nested=0.0):
+    if _children:
+        _children[-1] += elapsed
+    if obj is not None:
+        stage = '%s.%s' % (type(obj).__name__, stage)
+    count, total, own = _totals.get(stage, (0, 0.0, 0.0))
+    ownElapsed = max(0.0, elapsed - nested)
+    _totals[stage] = count + 1, total + elapsed, own + ownElapsed
+    objId = getattr(obj, 'doId', None)
+    if objId is not None and (len(_slowest) < 6 or ownElapsed > _slowest[-1][0]):
+        _slowest.append((ownElapsed, stage, objId))
+        _slowest.sort(key=lambda sample: sample[0], reverse=True)
+        del _slowest[6:]
+
+
+def _timeCollection(phase, info):
+    global _gcStarted
+    if _threadId != get_ident():
+        return
+    if phase == 'start':
+        _gcStarted = perf_counter()
+    elif _gcStarted is not None:
+        elapsed = (perf_counter() - _gcStarted) * 1000
+        _gcStarted = None
+        _record('gc.generation-%s' % info['generation'], None, elapsed)
 
 
 def timed(method):
@@ -59,12 +87,12 @@ def _flushFrame(task):
         elapsed = (now - _lastFrame) * 1000
         if elapsed >= SlowFrameMs.getValue():
             if _totals:
-                totals = sorted(_totals.items(), key=lambda item: item[1][1], reverse=True)
-                stages = ', '.join('%s %.1f ms x%d' % (stage, total, count)
-                                   for stage, (count, total) in totals[:8])
+                totals = sorted(_totals.items(), key=lambda item: item[1][2], reverse=True)
+                stages = ', '.join('%s %.1f ms self / %.1f total x%d' % (stage, own, total, count)
+                                   for stage, (count, total, own) in totals[:10])
                 samples = ', '.join('%s#%s %.1f ms' % (stage, objId, ms)
-                                    for ms, stage, objId in _slowest if objId is not None)
-                report('frame %s %.1f ms | inclusive stages %s | slowest objects %s' %
+                                    for ms, stage, objId in _slowest)
+                report('frame %s %.1f ms | stages %s | slowest objects (self) %s' %
                        (globalClock.getFrameCount() - 1, elapsed, stages, samples or '-'))
             elif now - _lastUnattributed >= 1:
                 _lastUnattributed = now
@@ -77,16 +105,22 @@ def _flushFrame(task):
 
 
 def start():
-    global _task
+    global _task, _threadId
     if _task is None and Enabled.getValue():
+        _threadId = get_ident()
+        gc.callbacks.append(_timeCollection)
         _task = taskMgr.add(_flushFrame, 'ship-debug-frame-timings', sort=-100)
 
 
 def stop():
-    global _task, _lastFrame, _lastUnattributed
+    global _task, _threadId, _lastFrame, _lastUnattributed, _children, _gcStarted
     if _task is not None:
         _task.remove()
         _task = None
+        gc.callbacks.remove(_timeCollection)
+    _threadId = None
+    _children = []
+    _gcStarted = None
     _lastFrame = None
     _lastUnattributed = float('-inf')
     _totals.clear()

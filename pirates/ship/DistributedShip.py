@@ -1065,56 +1065,61 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
             self.notify.warning('ship not in a state for optimizing (may already be optimized)')
             return
 
-        self.hull[0].cutState()
-        sailStates = {}
-        for mast in list(self.sails.values()):
-            for entry in list(mast.values()):
-                sail = entry[0]
-                sailStates[entry[0]] = sail.sailFSM.state
-                sail.setAnimState('Off')
-                sail.setAnimState('Idle')
-                sail.sailActor.fixBounds()
-                sail.sailActor.getBounds()
-                sail.cutState()
+        with ShipTimings.measure('optimize.prepare', self):
+            self.hull[0].cutState()
+            sailStates = {}
+            for mast in list(self.sails.values()):
+                for entry in list(mast.values()):
+                    sail = entry[0]
+                    sailStates[entry[0]] = sail.sailFSM.state
+                    sail.setAnimState('Off')
+                    sail.setAnimState('Idle')
+                    sail.sailActor.fixBounds()
+                    sail.sailActor.getBounds()
+                    sail.cutState()
 
-        if self.cabin:
-            self.cabin[0].cutState()
+            if self.cabin:
+                self.cabin[0].cutState()
 
-        self.modelGeom.flattenStrong()
-        self.modelGeom.getBounds()
-        self.hull[0].pasteState()
-        for entry in list(self.masts.values()):
-            mast = entry[0]
-            if hasattr(mast.prop, 'postFlatten'):
-                mast.prop.postFlatten()
-                mast.setupMast()
+        with ShipTimings.measure('optimize.flatten-and-bounds', self):
+            self.modelGeom.flattenStrong()
+            self.modelGeom.getBounds()
 
-        for mast in list(self.sails.values()):
-            for entry in list(mast.values()):
-                sail = entry[0]
-                if hasattr(sail.sailActor, 'postFlatten'):
-                    sail.sailActor.postFlatten()
+        with ShipTimings.measure('optimize.restore-parts', self):
+            self.hull[0].pasteState()
+            for entry in list(self.masts.values()):
+                mast = entry[0]
+                if hasattr(mast.prop, 'postFlatten'):
+                    mast.prop.postFlatten()
+                    mast.setupMast()
 
-                sail.pasteState()
-                sail.setAnimState('Off')
-                sail.setAnimState(sailStates[entry[0]])
+            for mast in list(self.sails.values()):
+                for entry in list(mast.values()):
+                    sail = entry[0]
+                    if hasattr(sail.sailActor, 'postFlatten'):
+                        sail.sailActor.postFlatten()
 
-        if self.cabin:
-            self.cabin[0].pasteState()
+                    sail.pasteState()
+                    sail.setAnimState('Off')
+                    sail.setAnimState(sailStates[entry[0]])
 
-        if self.broadside:
-            for side in self.broadside[0]:
-                for cannon in side:
-                    if cannon:
-                        cannon.prop.postFlatten()
+            if self.cabin:
+                self.cabin[0].pasteState()
 
-        for entry in list(self.cannons.values()):
-            if entry[0]:
-                entry[0].prop.postFlatten()
+            if self.broadside:
+                for side in self.broadside[0]:
+                    for cannon in side:
+                        if cannon:
+                            cannon.prop.postFlatten()
 
-        for floor in self.modelCollisions.findAllMatches('**/*floors*'):
-            floor.node().setIntoCollideMask(floor.node().getIntoCollideMask() | PiratesGlobals.TargetBitmask)
-            floor.setTag('shipId', str(self.doId))
+            for entry in list(self.cannons.values()):
+                if entry[0]:
+                    entry[0].prop.postFlatten()
+
+        with ShipTimings.measure('optimize.tag-floors', self):
+            for floor in self.modelCollisions.findAllMatches('**/*floors*'):
+                floor.node().setIntoCollideMask(floor.node().getIntoCollideMask() | PiratesGlobals.TargetBitmask)
+                floor.setTag('shipId', str(self.doId))
 
         self.optimized = True
 

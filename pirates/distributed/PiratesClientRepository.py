@@ -185,6 +185,10 @@ class PiratesClientRepository(OTPClientRepository):
         self.startHeartbeat()
         self.loginFSM.request('login')
 
+    def readerPollUntilEmpty(self, task):
+        with ShipTimings.measure('network.poll'):
+            return OTPClientRepository.readerPollUntilEmpty(self, task)
+
     def getOldWorld(self):
         return self.oldWorld
 

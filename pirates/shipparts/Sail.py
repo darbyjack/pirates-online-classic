@@ -311,8 +311,9 @@ class Sail(NodePath, ShipPart.ShipPart):
         filePrefix = self.currPrefix
         # Leave the template detached. Tags, masks and collision parenting
         # belong to the copy made for this sail.
-        template = _getSailCollisionTemplate(filePrefix + 'zero_coll_' + fileSuffix)
-        self.collisions = NodePath(template.node().copySubgraph())
+        with ShipTimings.measure('copy-collisions', self):
+            template = _getSailCollisionTemplate(filePrefix + 'zero_coll_' + fileSuffix)
+            self.collisions = NodePath(template.node().copySubgraph())
         self.collisions.reparentTo(self.propCollisions)
         self.coll = self.collisions.findAllMatches('**/collision*')
         for c in self.coll:

@@ -24,6 +24,7 @@ from pirates.battle import WeaponConstants
 from pirates.battle import WeaponGlobals
 from pirates.battle.WeaponGlobals import *
 from pirates.ship import ShipGlobals
+from pirates.ship import ShipTimings
 from . import CannonGlobals
 import random
 localFireSfxNames = [
@@ -113,12 +114,14 @@ class Cannon(ShipPart.ShipPart, NodePath):
                 filePrefix = CannonDNA.CannonDict.get(InventoryType.CannonL1)
         else:
             filePrefix = CannonDNA.CannonDict.get(InventoryType.CannonL1)
-        (result, self.prop) = ShipGlobals.getActor(filePrefix)
+        with ShipTimings.measure('copy-actor', self):
+            (result, self.prop) = ShipGlobals.getActor(filePrefix)
         self.geom_Low = self.prop.getLOD('low')
         self.geom_Medium = self.prop.getLOD('med')
         self.geom_High = self.prop.getLOD('hi')
         self.controls = {}
-        self.setPivots()
+        with ShipTimings.measure('pivots', self):
+            self.setPivots()
         self.cannonExitPoint = self.pivot.attachNewNode('cannonExitPoint')
         self.cannonExitPoint.setY(4)
         self.island = None
@@ -141,7 +144,8 @@ class Cannon(ShipPart.ShipPart, NodePath):
         self.pivot.reparentTo(self.hNode)
         self.prop.reparentTo(self)
         if 'zero' in self.prop.getAnimNames():
-            self.prop.loop('zero')
+            with ShipTimings.measure('bind-idle', self):
+                self.prop.loop('zero')
         self.recoilIval = self.pivot.scaleInterval(0.4, Vec3(1, 1, 1), startScale = Vec3(1, 0.7, 1), blendType = 'easeOut')
 
     def unloadModel(self):
@@ -155,6 +159,7 @@ class Cannon(ShipPart.ShipPart, NodePath):
         
         self.deleteCollisions()
 
+    @ShipTimings.timed
     def initializeCollisions(self):
         if config.GetBool('disable-ship-geom', 0):
             return
