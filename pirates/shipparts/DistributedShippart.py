@@ -41,6 +41,7 @@ class DistributedShippart(DistributedNode.DistributedNode):
         self.ship = self.cr.doId2do[self.shipId]
         self.load()
 
+    @ShipTimings.timed
     def disable(self):
         self.unload()
         DistributedNode.DistributedNode.disable(self)

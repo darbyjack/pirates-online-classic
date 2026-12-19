@@ -721,6 +721,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
             self.fog.delete()
             self.fog = None
 
+    @ShipTimings.timed
     def disable(self):
         if hasattr(self, 'zoneSilhouette'):
             if self.zoneSilhouette is not None:

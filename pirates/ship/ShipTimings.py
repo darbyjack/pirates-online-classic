@@ -17,6 +17,8 @@ _totals = {}
 _slowest = []
 _children = []
 _gcStarted = None
+_phaseTasks = []
+_phaseStarts = {}
 
 
 def report(message):
@@ -24,9 +26,13 @@ def report(message):
         print('[ship-timing] ' + message)
 
 
+def isActive():
+    return _threadId == get_ident()
+
+
 @contextmanager
 def measure(stage, obj=None):
-    if _threadId != get_ident():
+    if not isActive():
         yield
         return
 
@@ -67,6 +73,18 @@ def _timeCollection(phase, info):
         elapsed = (perf_counter() - _gcStarted) * 1000
         _gcStarted = None
         _record('gc.generation-%s' % info['generation'], None, elapsed)
+
+
+def _startPhase(stage, task):
+    _phaseStarts[stage] = perf_counter()
+    return task.cont
+
+
+def _endPhase(stage, task):
+    started = _phaseStarts.pop(stage, None)
+    if started is not None:
+        _record(stage, None, (perf_counter() - started) * 1000)
+    return task.cont
 
 
 def timed(method):
@@ -110,6 +128,12 @@ def start():
         _threadId = get_ident()
         gc.callbacks.append(_timeCollection)
         _task = taskMgr.add(_flushFrame, 'ship-debug-frame-timings', sort=-100)
+        # Bracket ShowBase's collisionLoop, igLoop and audioLoop sorts.
+        for stage, sort in (('panda.collision', 30), ('panda.render', 50), ('panda.audio', 60)):
+            _phaseTasks.append(taskMgr.add(_startPhase, 'ship-debug-start-' + stage,
+                                          sort=sort - 1, extraArgs=[stage], appendTask=True))
+            _phaseTasks.append(taskMgr.add(_endPhase, 'ship-debug-end-' + stage,
+                                          sort=sort + 1, extraArgs=[stage], appendTask=True))
 
 
 def stop():
@@ -118,6 +142,10 @@ def stop():
         _task.remove()
         _task = None
         gc.callbacks.remove(_timeCollection)
+    for task in _phaseTasks:
+        task.remove()
+    _phaseTasks.clear()
+    _phaseStarts.clear()
     _threadId = None
     _children = []
     _gcStarted = None

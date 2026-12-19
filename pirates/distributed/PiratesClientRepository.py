@@ -22,6 +22,7 @@ from direct.distributed.InterestWatcher import InterestWatcher
 from direct.distributed import DoInterestManager
 from direct.distributed.ClientRepositoryBase import ClientRepositoryBase
 from otp.distributed.OTPClientRepository import OTPClientRepository
+from otp.distributed.MsgTypes import MsgId2Names
 from otp.distributed import PotentialShard
 from otp.distributed.PotentialAvatar import PotentialAvatar
 from otp.distributed import DistributedDistrict
@@ -188,6 +189,13 @@ class PiratesClientRepository(OTPClientRepository):
     def readerPollUntilEmpty(self, task):
         with ShipTimings.measure('network.poll'):
             return OTPClientRepository.readerPollUntilEmpty(self, task)
+
+    def handleDatagram(self, di):
+        if ShipTimings.isActive():
+            names = MsgId2Names.get(self.getMsgType())
+            with ShipTimings.measure('network.' + (names[0] if names else 'unlisted-message')):
+                return OTPClientRepository.handleDatagram(self, di)
+        return OTPClientRepository.handleDatagram(self, di)
 
     def getOldWorld(self):
         return self.oldWorld
