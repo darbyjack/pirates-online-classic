@@ -1,0 +1,121 @@
+import ast
+import builtins
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from panda3d.core import CardMaker, CollisionNode, NodePath, Texture, loadPrcFileData
+
+from tests import REPO_ROOT
+
+
+@pytest.fixture
+def shipFlat():
+    if not hasattr(builtins, 'base'):
+        loadPrcFileData('', 'audio-library-name null')
+        from direct.showbase.ShowBase import ShowBase
+        ShowBase(windowType='none')
+
+    from pirates.ship import ShipFlat
+    return ShipFlat
+
+
+def test_load_flat_reuses_geometry_and_keeps_ship_visibility_independent(shipFlat):
+    # Exercise the actual callback without loading the rest of the game client.
+    path = REPO_ROOT / 'pirates/ship/DistributedShip.py'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
+               and node.name == 'DistributedShip')
+    method = next(node for node in cls.body if isinstance(node, ast.FunctionDef)
+                  and node.name == 'loadFlat')
+
+    def loadModel(name):
+        model = NodePath(name)
+        model.attachNewNode(CardMaker(name).generate())
+        return model
+
+    loader = Mock()
+    loader.loadModel.side_effect = loadModel
+    namespace = dict(ShipFlat=shipFlat, loader=loader, PiratesGlobals=shipFlat.PiratesGlobals,
+                     base=SimpleNamespace(showShipFlats=False))
+    exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), 'exec'), namespace)
+    loadFlat = namespace['loadFlat']
+    cr = SimpleNamespace(shipFlatCache=shipFlat.ShipFlatCache())
+    navy = shipFlat.PiratesGlobals.NAVY_TEAM
+    trading = shipFlat.PiratesGlobals.TRADING_CO_TEAM
+    world = NodePath('world')
+
+    def makeShip(team, height, lod):
+        root = world.attachNewNode('ship')
+        locators = root.attachNewNode('locators')
+        locators.attachNewNode('location_mainmast_0').setZ(6)
+        locators.stash()
+        mast = SimpleNamespace(dna=SimpleNamespace(mastType=shipFlat.ShipGlobals.MAINMASTL2, posIndex=0),
+                               getFlatPrefix=lambda mastType: 'mast', mastsState=[0] * height)
+        return SimpleNamespace(root=root, flat=None, locators=locators, lastZoneLevel=lod, cr=cr,
+                               hull=[SimpleNamespace(getFlatPrefix=lambda modelClass: 'hull')],
+                               masts={0: (mast, None)}, getBaseTeam=lambda: team,
+                               modelClass=shipFlat.ShipGlobals.WARSHIPL1)
+
+    first = makeShip(navy, 2, 4)
+    second = makeShip(navy, 2, 1)
+    loadFlat(first)
+    loadFlat(second)
+    assert loader.loadModel.call_count == 2
+    assert first.flat.getParent() == first.root
+    assert second.flat.getParent() == second.root
+    assert first.flat.node() != second.flat.node()
+    assert second.flat.find('**/+GeomNode')
+    assert first.root.isStashed()
+    assert not second.root.isStashed()
+    first.root.unstash()
+    assert not first.flat.isStashed()
+    assert second.flat.isStashed()
+
+    loadFlat(makeShip(trading, 2, 4))
+    loadFlat(makeShip(navy, 1, 4))
+    assert loader.loadModel.call_count == 6
+
+
+def test_key_includes_hull_layout_and_siege_logo(shipFlat):
+    root = NodePath('root')
+    locator = root.attachNewNode('mast')
+    team = shipFlat.PiratesGlobals.PLAYER_TEAM
+    placement = ((1, 1, 1), (0, 0, 0))
+    masts = [(1, 0, 'mainmast', 1, locator)]
+    logo = Texture('logo')
+
+    def key(model=1, hull='hull', layout=masts, siege=1, texture=logo):
+        return shipFlat.makeKey(root, model, hull, placement, layout, team, siege, texture)
+
+    original = key()
+    assert key(model=2) != original
+    assert key(hull='other') != original
+    assert key(layout=[(2, 0, 'mainmast', 1, locator)]) != original
+    assert key(layout=[(1, 1, 'mainmast', 1, locator)]) != original
+    assert key(siege=2) != original
+    assert key(texture=Texture('logo')) != original
+    locator.setZ(3)
+    assert key() != original
+    assert key(layout=[(1, 0, 'mainmast', 1, NodePath())]) is None
+
+
+def test_cache_evicts_old_templates_and_rejects_collision_nodes(shipFlat):
+    cache = shipFlat.ShipFlatCache()
+    cache.MaxTemplates = 2
+    root = NodePath('ship')
+    flat = root.attachNewNode('Flat')
+    cache.store(1, flat)
+    cache.store(2, flat)
+    copy = cache.copyTo(1, root)
+    copy.setZ(2)
+    cache.store(3, flat)
+    assert cache.copyTo(1, root).getZ() == 0
+    assert cache.copyTo(2, root) is None
+    assert cache.copyTo(3, root)
+
+    flat.attachNewNode(CollisionNode('collision'))
+    cache.store(4, flat)
+    assert cache.copyTo(4, root) is None
+    cache.clear()
+    assert cache.copyTo(1, root) is None

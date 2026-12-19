@@ -71,6 +71,7 @@ from otp.otpbase import OTPGlobals
 from otp.otpbase import OTPRender
 from . import ShipGlobals
 from . import ShipBalance
+from . import ShipFlat
 from direct.fsm.StatePush import FunctionCall, AttrSetter
 import random
 import math
@@ -1241,6 +1242,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
 
     @report(types=['frameCount', 'deltaStamp'], dConfigParam=['want-shipboard-report', 'want-shipsink-report'])
     def localAvatarExitShip(self, boardingFlagship = 0):
+        self.cr.shipFlatCache.cancelWarmup()
         self.sendUpdate('leave', [
             self.getDoId()])
         if self.gameFSM:
@@ -1477,6 +1479,11 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
             self.pendingClientSteer = self.cr.relatedObjectMgr.requestObjects([
                 avId], eachCallback = reClientSteer)
             return
+
+        local = getattr(base, 'localAvatar', None)
+        if ((av.isLocal() or getattr(local, 'ship', None) is self) and
+                isinstance(self.getParentObj(), DistributedOceanGrid.DistributedOceanGrid)):
+            self.cr.shipFlatCache.startWarmup()
 
         if av.isLocal() and self.wheel:
             s = MiniLogSentry(self.miniLog, 'clientSteeringBegin', avId)
@@ -3878,77 +3885,43 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         if self.flat:
             return
 
-        self.flat = self.root.attachNewNode('Flat')
         hullPrefix = self.hull[0].getFlatPrefix(self.modelClass)
-        hull = loader.loadModel(hullPrefix)
-        hull.reparentTo(self.flat)
-        modelScale = ShipGlobals.ShipFlatScales.get(self.modelClass, Vec3(1, 1, 1))
-        modelPos = ShipGlobals.ShipFlatOffsets.get(self.modelClass, Vec3(0, 0, 0))
-        hull.setScale(modelScale)
-        hull.setPos(modelPos)
-        hull.findAllMatches('**/+GeomNode').wrtReparentTo(self.flat)
-        hull.detachNode()
-        for mastIndex in self.masts:
-            mast = self.masts[mastIndex][0]
-            mastPrefix = mast.getFlatPrefix(mast.dna.mastType)
+        placement = ShipFlat.hullTransform(self.modelClass)
+        masts = []
+        for mast, _ in self.masts.values():
+            mastType = mast.dna.mastType
             posIndex = mast.dna.posIndex
-            id = ShipGlobals.getMastClassification(mast.dna.mastType)[0]
-            if id == ShipGlobals.FOREMAST:
-                locator = self.locators.find('**/location_foremast;+s')
-            elif id == ShipGlobals.MAINMAST:
-                locator = self.locators.find('**/location_mainmast_%s;+s' % posIndex)
-            elif id == ShipGlobals.AFTMAST:
-                locator = self.locators.find('**/location_aftmast;+s')
+            locator = ShipFlat.findMastLocator(self.locators, mastType, posIndex)
+            masts.append((mastType, posIndex, mast.getFlatPrefix(mastType),
+                          len(mast.mastsState), locator))
 
-            mastGeom = loader.loadModel(mastPrefix)
-            mastGeom.reparentTo(locator)
-            if self.getBaseTeam() == PiratesGlobals.PLAYER_TEAM:
-                sails = mastGeom.findAllMatches('**/*_a')
-                sails.addPathsFrom(mastGeom.findAllMatches('**/*_a_*'))
-                team = self.getSiegeTeam()
-                fileName = None
-                if team == 1:
-                    fileName = SailDNA.LogoDict.get(210)
-                elif team == 2:
-                    fileName = SailDNA.LogoDict.get(211)
+        team = self.getBaseTeam()
+        siegeTeam = None
+        logo = None
+        fileName = None
+        if team == PiratesGlobals.PLAYER_TEAM:
+            siegeTeam = self.getSiegeTeam()
+            logoIndex = {1: 210, 2: 211}.get(siegeTeam)
+            fileName = SailDNA.LogoDict.get(logoIndex)
+            if fileName:
+                logo = Sail.Sail.logoCard.find('**/%s' % fileName).findTexture('*')
 
-                if fileName:
-                    ts = TextureStage('logo')
-                    ts.setTexcoordName('uvLogo')
-                    tex = Sail.Sail.logoCard.find('**/%s' % fileName).findTexture('*')
-                    sails.setTexture(ts, tex)
+        cache = self.cr.shipFlatCache
+        key = None
+        if not fileName or logo is not None:
+            key = ShipFlat.makeKey(self.root, self.modelClass, hullPrefix, placement,
+                                   masts, team, siegeTeam, logo)
+        self.flat = cache.copyTo(key, self.root)
+        if self.flat is None:
+            cache.noteMiss(self.modelClass)
+            self.flat = self.root.attachNewNode('Flat')
+            ShipFlat.addHull(self.flat, loader.loadModel(hullPrefix), placement)
+            for _, _, prefix, height, locator in masts:
+                ShipFlat.addMast(self.flat, loader.loadModel(prefix), locator, height, team, logo)
 
-                mastGeom.findAllMatches('**/*_b').detach()
-                mastGeom.findAllMatches('**/*_b_*').detach()
-                mastGeom.findAllMatches('**/*_c').detach()
-                mastGeom.findAllMatches('**/*_c_*').detach()
-            elif self.getBaseTeam() == PiratesGlobals.NAVY_TEAM:
-                mastGeom.findAllMatches('**/*_a').detach()
-                mastGeom.findAllMatches('**/*_a_*').detach()
-                mastGeom.findAllMatches('**/*_c').detach()
-                mastGeom.findAllMatches('**/*_c_*').detach()
-            elif self.getBaseTeam() == PiratesGlobals.TRADING_CO_TEAM:
-                mastGeom.findAllMatches('**/*_a').detach()
-                mastGeom.findAllMatches('**/*_a_*').detach()
-                mastGeom.findAllMatches('**/*_b').detach()
-                mastGeom.findAllMatches('**/*_b_*').detach()
+            self.flat.flattenStrong()
+            cache.store(key, self.flat)
 
-            mastHeight = len(mast.mastsState)
-            if mastHeight < 2:
-                mastGeom.findAllMatches('**/*_1*').detach()
-                mastGeom.findAllMatches('**/*_2*').detach()
-                mastGeom.findAllMatches('**/*_3*').detach()
-            elif mastHeight < 3:
-                mastGeom.findAllMatches('**/*_2*').detach()
-                mastGeom.findAllMatches('**/*_3*').detach()
-            elif mastHeight < 4:
-                mastGeom.findAllMatches('**/*_3*').detach()
-
-            sails = mastGeom.findAllMatches('**/sail*')
-            mastGeom.findAllMatches('**/+GeomNode').wrtReparentTo(self.flat)
-            mastGeom.detachNode()
-
-        self.flat.flattenStrong()
         if self.lastZoneLevel == 4 or base.showShipFlats:
             self.root.stash()
         else:
