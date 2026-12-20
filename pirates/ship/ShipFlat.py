@@ -136,6 +136,9 @@ class ShipFlatCache:
         self._warmShips = iter(self.WarmShips)
         self._started = True
         self._preloadParts = preloadParts
+        if preloadParts:
+            self._warmingParts = True
+            self._steps = self._warmPartModels()
         self._task = taskMgr.add(self._advanceWarmup, 'warm-ship-flats', sort=40)
         ShipTimings.report('login warmup started (part assets %s)' % ('on' if preloadParts else 'off'))
 
@@ -144,17 +147,17 @@ class ShipFlatCache:
             return task.cont
 
         if self._steps is None:
-            recipe = next(self._warmShips, None)
-            if recipe is None:
-                if not self._preloadParts or self._partsComplete:
-                    self._task = None
-                    ShipTimings.report('login warmup complete | %s flat templates | %s part assets' %
-                                       (len(self._templates), len(self._partPoolRefs)))
-                    return task.done
+            if self._preloadParts and not self._partsComplete:
                 self._warmModelClass = None
                 self._warmingParts = True
                 self._steps = self._warmPartModels()
             else:
+                recipe = next(self._warmShips, None)
+                if recipe is None:
+                    self._task = None
+                    ShipTimings.report('login warmup complete | %s flat templates | %s part assets' %
+                                       (len(self._templates), len(self._partPoolRefs)))
+                    return task.done
                 shipClass, team = recipe
                 self._warmModelClass = ShipGlobals.getModelClass(shipClass)
                 self._steps = self._buildWarmTemplate(shipClass, self._warmModelClass, team)
@@ -194,12 +197,29 @@ class ShipFlatCache:
     def _warmPartModels(self):
         vfs = VirtualFileSystem.getGlobalPtr()
         mastPrefixes = tuple(sorted({prefix.rsplit('/', 1)[-1] for prefix in MastDNA.MastDict.values()}))
+        riggingPrefixes = tuple(sorted({prefix.rsplit('/', 1)[-1] for prefix in MastDNA.RiggingDict.values()}))
         modelPath = getModelPath()
         seen = set(self._partPoolRefs)
 
         # Sails use these models directly when the ship enters their LOD.
-        # Hulls, cabins, wheels and cannon assets are in the ship-parts folder.
-        for directory, prefixes in (('models/char', mastPrefixes), ('models/shipparts', ('',))):
+        # Rigging and shared sail/mast cards are loaded when those parts are built.
+        for path in ('models/textureCards/shipTextures',
+                     'models/textureCards/mastTextures',
+                     'models/textureCards/sailTextures',
+                     'models/textureCards/sailLogo',
+                     'models/effects/battleEffects'):
+            if path in seen:
+                continue
+            if len(seen) >= self.MaxPartModels:
+                return
+            seen.add(path)
+            model = yield path
+            if model and isinstance(model.node(), ModelRoot):
+                self._partPoolRefs[path] = model.node().makeCopy()
+
+        # Hulls, cabins, wheels, cannon assets and bowsprits are in ship-parts.
+        for directory, prefixes in (('models/char', mastPrefixes + riggingPrefixes),
+                                    ('models/shipparts', ('',))):
             for i in range(modelPath.getNumDirectories()):
                 yield
                 files = vfs.scanDirectory(Filename(modelPath.getDirectory(i), directory))

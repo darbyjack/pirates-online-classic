@@ -1,4 +1,5 @@
 import re
+from collections import deque
 import random
 from direct.interval.IntervalGlobal import *
 from direct.gui.DirectGui import *
@@ -76,11 +77,52 @@ from . import ShipTimings
 from direct.fsm.StatePush import FunctionCall, AttrSetter
 import random
 import math
+from time import perf_counter
 STOP = 0
 FWD = 1
 BACK = -1
 RIGHT = 1
 LEFT = -1
+_pendingShipCleanup = deque()
+_shipCleanupTask = None
+MaxPendingShipCleanup = 512
+ShipCleanupBudgetMs = 2
+
+
+def _runShipCleanupAction(method, args):
+    name = getattr(method, '__name__', 'part-cleanup')
+    with ShipTimings.measure('flush.deferred.' + name):
+        method(*args)
+
+
+def _finishShipCleanup(task):
+    global _shipCleanupTask
+    started = perf_counter()
+    while _pendingShipCleanup and (perf_counter() - started) * 1000 < ShipCleanupBudgetMs:
+        method, args = _pendingShipCleanup.popleft()
+        _runShipCleanupAction(method, args)
+
+    if not _pendingShipCleanup:
+        _shipCleanupTask = None
+        return task.done
+
+    return task.cont
+
+
+def _queueShipCleanup(actions):
+    global _shipCleanupTask
+    if not actions:
+        return
+
+    if len(_pendingShipCleanup) + len(actions) > MaxPendingShipCleanup:
+        ShipTimings.report('cached ship cleanup queue full; flushing %s actions synchronously' % len(actions))
+        for method, args in actions:
+            _runShipCleanupAction(method, args)
+        return
+
+    _pendingShipCleanup.extend(actions)
+    if _shipCleanupTask is None:
+        _shipCleanupTask = taskMgr.add(_finishShipCleanup, 'flush-cached-ship-data', sort=80)
 
 def getRamSfx():
     hitSfxs = (base.loader.loadSfx('audio/wood_impact_1.mp3'), base.loader.loadSfx('audio/wood_impact_3.mp3'))
@@ -115,42 +157,45 @@ class CachedShipData(CachedDOData):
 
     @ShipTimings.timed
     def flush(self):
+        actions = []
         with ShipTimings.measure('flush.broadsides'):
             if self.broadside:
                 for side in self.broadside[0]:
                     for cannonPort in side:
                         if cannonPort:
-                            cannonPort.delete()
+                            actions.append((cannonPort.delete, ()))
 
         with ShipTimings.measure('flush.hull-cabin'):
             if self.hull:
-                self.hull[0].unloadModel()
-                self.hull[0].disable()
-                self.hull[0].delete()
+                actions.extend(((self.hull[0].unloadModel, ()),
+                                (self.hull[0].disable, ()),
+                                (self.hull[0].delete, ())))
 
             if self.cabin:
-                self.cabin[0].unloadModel()
-                self.cabin[0].disable()
-                self.cabin[0].delete()
+                actions.extend(((self.cabin[0].unloadModel, ()),
+                                (self.cabin[0].disable, ()),
+                                (self.cabin[0].delete, ())))
 
         with ShipTimings.measure('flush.sails'):
             for mast in list(self.sails.values()):
                 for sail in list(mast.values()):
                     self._releaseProp(sail)
-                    sail[0].delete()
+                    actions.append((sail[0].delete, ()))
 
         with ShipTimings.measure('flush.masts'):
             for mast in list(self.masts.values()):
                 self._releaseProp(mast)
-                mast[0].delete()
+                actions.append((mast[0].delete, ()))
 
         with ShipTimings.measure('flush.cannons'):
             for entry in list(self.cannons.values()):
                 cannon = entry[0]
-                cannon.delete()
+                actions.append((cannon.delete, ()))
 
         with ShipTimings.measure('flush.locators'):
             self.locators.detachNode()
+
+        _queueShipCleanup(actions)
 
     def _releaseProp(self, entry):
         # The client agent removes a ship's parts some time after the ship itself, so a

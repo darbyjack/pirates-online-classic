@@ -127,21 +127,58 @@ def test_part_warmup_holds_a_model_pool_reference_without_copying_children(shipF
     partDir = tmp_path / 'models' / 'shipparts'
     partDir.mkdir(parents=True)
     (partDir / 'wheel.bam').touch()
+    charDir = tmp_path / 'models' / 'char'
+    charDir.mkdir(parents=True)
+    (charDir / 'interceptorL1-rigging_0.bam').touch()
     modelPath = DSearchPath()
     modelPath.appendDirectory(Filename.fromOsSpecific(str(tmp_path)))
     monkeypatch.setattr(shipFlat, 'getModelPath', lambda: modelPath)
 
     cache = shipFlat.ShipFlatCache()
     steps = cache._warmPartModels()
-    assert next(steps) is None
-    assert next(steps) is None
-    assert next(steps) == 'models/shipparts/wheel.bam'
-    source = NodePath(ModelRoot('wheel'))
-    source.attachNewNode('geometry')
-    assert source.node().getModelRefCount() == 1
-    with pytest.raises(StopIteration):
-        steps.send(source)
+    source = None
+    paths = []
+    work = next(steps)
+    while True:
+        paths.append(work)
+        model = None
+        if work is not None:
+            model = NodePath(ModelRoot(work))
+            model.attachNewNode('geometry')
+            if work == 'models/shipparts/wheel.bam':
+                source = model
+        try:
+            work = steps.send(model)
+        except StopIteration:
+            break
+
+    assert 'models/textureCards/shipTextures' in paths
+    assert 'models/textureCards/mastTextures' in paths
+    assert 'models/textureCards/sailTextures' in paths
+    assert 'models/textureCards/sailLogo' in paths
+    assert 'models/effects/battleEffects' in paths
+    assert 'models/char/interceptorL1-rigging_0.bam' in paths
+    assert 'models/shipparts/wheel.bam' in paths
+    assert source is not None
     assert source.node().getModelRefCount() == 2
     assert cache._partPoolRefs['models/shipparts/wheel.bam'].getNumChildren() == 0
     cache.clear()
     assert source.node().getModelRefCount() == 1
+
+
+def test_part_warmup_is_queued_before_flat_template_work(shipFlat, monkeypatch):
+    cache = shipFlat.ShipFlatCache()
+    partSteps = iter(())
+    task = SimpleNamespace(remove=Mock())
+    monkeypatch.setattr(cache, '_warmPartModels', lambda: partSteps)
+    monkeypatch.setattr(shipFlat, 'config', SimpleNamespace(GetBool=lambda name, default: default), raising=False)
+    monkeypatch.setattr(shipFlat, 'Thread', SimpleNamespace(isThreadingSupported=lambda: True))
+    monkeypatch.setattr(shipFlat, 'ConfigVariableInt', lambda name, value: SimpleNamespace(getValue=lambda: 1))
+    monkeypatch.setattr(builtins, 'taskMgr', SimpleNamespace(add=Mock(return_value=task)))
+
+    cache.startWarmup()
+
+    assert cache._steps is partSteps
+    assert cache._warmingParts
+    cache.cancelWarmup()
+    task.remove.assert_called_once_with()
