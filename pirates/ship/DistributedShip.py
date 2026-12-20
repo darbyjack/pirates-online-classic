@@ -91,6 +91,9 @@ ShipCleanupBudgetMs = 2
 
 def _runShipCleanupAction(method, args):
     name = getattr(method, '__name__', 'part-cleanup')
+    part = getattr(method, '__self__', None)
+    if part is not None:
+        name = '%s.%s' % (type(part).__name__, name)
     with ShipTimings.measure('flush.deferred.' + name):
         method(*args)
 
