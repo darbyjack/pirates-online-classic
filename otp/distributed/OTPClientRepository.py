@@ -44,6 +44,7 @@ from otp.otpbase import OTPLauncherGlobals
 from otp.uberdog import OtpAvatarManager
 from otp.distributed import OtpDoGlobals
 from .PotentialAvatar import PotentialAvatar
+from pirates.ship import ShipTimings
 
 class OTPClientRepository(ClientRepositoryBase):
     notify = directNotify.newCategory('OTPClientRepository')
@@ -1781,7 +1782,8 @@ class OTPClientRepository(ClientRepositoryBase):
 
             self.__playBackGenerates(handle)
 
-            self.handleInterestDoneMessage(di)
+            with ShipTimings.measure('interest.completion-callbacks', self):
+                self.handleInterestDoneMessage(di)
 
     def gotObjectLocationMessage(self, di):
         if self.deferredGenerates:
@@ -1856,7 +1858,8 @@ class OTPClientRepository(ClientRepositoryBase):
     def replayDeferredGenerate(self, msgType, extra):
         if msgType == CLIENT_DONE_INTEREST_RESP:
             (dg, di) = extra
-            self.handleInterestDoneMessage(di)
+            with ShipTimings.measure('interest.completion-callbacks', self):
+                self.handleInterestDoneMessage(di)
         elif msgType == CLIENT_OBJECT_LOCATION:
             (dg, di) = extra
             self.handleObjectLocation(di)
@@ -1951,13 +1954,15 @@ class OTPClientRepository(ClientRepositoryBase):
             self.__pendingMessages.pop(handle, None)
             return
 
-        generates.sort(key=lambda x: x[3])  # sort by classId
-        for doId, parentId, zoneId, classId, dg, other in generates:
-            di = DatagramIterator(dg)
-            # MsgType (2), zoneId, doId, parentId (3x4), classId (2)
-            di.skipBytes(16)
-            self.__doId2pendingInterest.pop(doId, None)
-            self.__doGenerate(doId, parentId, zoneId, classId, di, other)
+        with ShipTimings.measure('interest.generate-sort', self):
+            generates.sort(key=lambda x: x[3])  # sort by classId
+        with ShipTimings.measure('interest.generate-replay', self):
+            for doId, parentId, zoneId, classId, dg, other in generates:
+                di = DatagramIterator(dg)
+                # MsgType (2), zoneId, doId, parentId (3x4), classId (2)
+                di.skipBytes(16)
+                self.__doId2pendingInterest.pop(doId, None)
+                self.__doGenerate(doId, parentId, zoneId, classId, di, other)
 
         # Also play back any messages, if we have those too:
         self.__playBackMessages(handle)
@@ -1967,13 +1972,14 @@ class OTPClientRepository(ClientRepositoryBase):
             return
 
         # Any pending messages? Play those back as well:
-        for dg in self.__pendingMessages[handle]:
-            di = DatagramIterator(dg)
-            msgType = di.getUint16()
-            if self.handler is None:
-                self.handleMessageType(msgType, di)
-            else:
-                self.handler(msgType, di)
+        with ShipTimings.measure('interest.update-replay', self):
+            for dg in self.__pendingMessages[handle]:
+                di = DatagramIterator(dg)
+                msgType = di.getUint16()
+                if self.handler is None:
+                    self.handleMessageType(msgType, di)
+                else:
+                    self.handler(msgType, di)
 
         del self.__pendingMessages[handle]
 
