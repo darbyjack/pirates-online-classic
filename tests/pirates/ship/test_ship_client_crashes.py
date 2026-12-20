@@ -5,8 +5,9 @@ from unittest.mock import MagicMock, Mock, patch
 
 from tests.pirates.pirate.test_player_pirate_ai import makePlayer  # noqa: F401
 from direct.distributed.RelatedObjectMgr import RelatedObjectMgr
-from panda3d.core import NodePath, TextNode
+from panda3d.core import GeomNode, ModelNode, NodePath, TextNode
 from pirates.battle import WeaponGlobals
+from pirates.piratesbase import PiratesGlobals
 from pirates.ship import ShipGlobals
 
 # test_ship_ai stubs out an empty WeaponGlobals table, which PVPGlobals reads on import...
@@ -19,6 +20,7 @@ with patch.object(builtins.loader, 'loadModel', MagicMock()), \
     from pirates.pvp.SiegeManager import SiegeManager
     from pirates.ship.DistributedShip import CachedShipData
     from pirates.shipparts.Sail import Sail
+    from pirates.shipparts import Sail as sailModule
     from pirates.shipparts.DistributedSail import DistributedSail
     from pirates.shipparts.DistributedMast import DistributedMast
     from pirates.shipparts.DistributedShippart import DistributedShippart
@@ -246,3 +248,84 @@ class SiegeManagerDeleteTests(unittest.TestCase):
                 patch('direct.distributed.DistributedObject.DistributedObject.delete'):
             manager.delete()
         self.assertFalse(hasattr(district, 'siegeManager'))
+
+
+class FakeSailModelLoader:
+
+    def __init__(self):
+        self.calls = []
+
+    def loadModelCopy(self, fileName):
+        self.calls.append(fileName)
+        root = NodePath('source-' + fileName)
+        root.attachNewNode(ModelNode('editor-model'))
+        for faction in ('a', 'b', 'c'):
+            root.attachNewNode(GeomNode('sail_0_%s_high' % faction))
+        root.attachNewNode(GeomNode('sail_0_common'))
+        return root
+
+
+class FakeSailActor:
+
+    def __init__(self):
+        self.model = NodePath()
+
+    def loadModel(self, model, copy=True):
+        self.model = model.copyTo(NodePath()) if copy else model
+
+
+class SailModelTemplateTests(unittest.TestCase):
+
+    def setUp(self):
+        self.oldLoader = getattr(sailModule, 'loader', None)
+        self.loader = FakeSailModelLoader()
+        sailModule.loader = self.loader
+        sailModule._getSailModelTemplate.cache_clear()
+
+    def tearDown(self):
+        sailModule._getSailModelTemplate.cache_clear()
+        if self.oldLoader is None:
+            delattr(sailModule, 'loader')
+        else:
+            sailModule.loader = self.oldLoader
+
+    def test_same_variant_uses_one_template_and_gives_sails_independent_copies(self):
+        first = FakeSailActor()
+        second = FakeSailActor()
+        sailModule._loadSailActorModel(first, 'models/sail_h', PiratesGlobals.PLAYER_TEAM, 0)
+        sailModule._loadSailActorModel(second, 'models/sail_h', PiratesGlobals.PLAYER_TEAM, 0)
+
+        self.assertEqual(self.loader.calls, ['models/sail_h'])
+        self.assertFalse(first.model.find('**/sail_0_a_high').isEmpty())
+        self.assertFalse(second.model.find('**/sail_0_a_high').isEmpty())
+        self.assertTrue(first.model.find('**/sail_0_b_high').isEmpty())
+        self.assertTrue(first.model.find('**/editor-model').isEmpty())
+        self.assertNotEqual(first.model.node(), second.model.node())
+
+        # Damage-like state changes and removal on one instance stay private.
+        first.model.find('**/sail_0_a_high').setTag('damaged', '1')
+        first.model.find('**/sail_0_common').removeNode()
+        self.assertEqual(second.model.find('**/sail_0_a_high').getTag('damaged'), '')
+        self.assertFalse(second.model.find('**/sail_0_common').isEmpty())
+
+        first.model.removeNode()
+        self.assertFalse(second.model.find('**/sail_0_a_high').isEmpty())
+        template = sailModule._getSailModelTemplate('models/sail_h', PiratesGlobals.PLAYER_TEAM, 0)
+        self.assertFalse(template.find('**/sail_0_common').isEmpty())
+
+    def test_different_assets_and_faction_variants_do_not_share_templates(self):
+        player = sailModule._getSailModelTemplate('models/sail_h', PiratesGlobals.PLAYER_TEAM, 0)
+        navy = sailModule._getSailModelTemplate('models/sail_h', PiratesGlobals.NAVY_TEAM, 0)
+        otherAsset = sailModule._getSailModelTemplate('models/flag_h', PiratesGlobals.PLAYER_TEAM, 0)
+        otherPosition = sailModule._getSailModelTemplate(
+            'models/sail_h', PiratesGlobals.PLAYER_TEAM, 1)
+
+        self.assertEqual(len(self.loader.calls), 4)
+        self.assertEqual(sailModule._getSailModelTemplate.cache_info().maxsize, 32)
+        self.assertIsNot(player, navy)
+        self.assertIsNot(player, otherAsset)
+        self.assertIsNot(player, otherPosition)
+        self.assertFalse(player.find('**/sail_0_a_high').isEmpty())
+        self.assertTrue(player.find('**/sail_0_b_high').isEmpty())
+        self.assertFalse(navy.find('**/sail_0_b_high').isEmpty())
+        self.assertTrue(navy.find('**/sail_0_a_high').isEmpty())

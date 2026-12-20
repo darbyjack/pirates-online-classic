@@ -28,6 +28,32 @@ def _getSailCollisionTemplate(fileName):
     return loader.loadModelCopy(fileName)
 
 
+@lru_cache(maxsize=32)
+def _getSailModelTemplate(fileName, baseTeam, posIndex):
+    """Return detached, faction-filtered model data for Actor to copy."""
+    with ShipTimings.measure('template.build'):
+        template = loader.loadModelCopy(fileName)
+        template.findAllMatches('**/+ModelNode').detach()
+        sailNodePrefix = 'sail_%d' % posIndex
+        if baseTeam == PiratesGlobals.PLAYER_TEAM:
+            template.findAllMatches('**/%s_b_high' % sailNodePrefix).detach()
+            template.findAllMatches('**/%s_c_high' % sailNodePrefix).detach()
+        elif baseTeam == PiratesGlobals.NAVY_TEAM:
+            template.findAllMatches('**/%s_a_high' % sailNodePrefix).detach()
+            template.findAllMatches('**/%s_c_high' % sailNodePrefix).detach()
+        elif baseTeam == PiratesGlobals.TRADING_CO_TEAM:
+            template.findAllMatches('**/%s_a_high' % sailNodePrefix).detach()
+            template.findAllMatches('**/%s_b_high' % sailNodePrefix).detach()
+        return template
+
+
+def _loadSailActorModel(actor, fileName, baseTeam, posIndex):
+    # Copy the detached template once per sail, then let Actor bind that copy.
+    # The cached root stays detached and never receives animation/damage state.
+    model = _getSailModelTemplate(fileName, baseTeam, posIndex).copyTo(NodePath())
+    actor.loadModel(model, copy=False)
+
+
 NavySailDict = {
     0: [
         2,
@@ -189,28 +215,20 @@ class Sail(NodePath, ShipPart.ShipPart):
             animName = 'break' + str(i) + 'A'
             self.SailAnimDict[animName] = filePrefix + animName + '_new'
         
-        with ShipTimings.measure('model-read-and-bind', self):
-            self.sailActor.loadModel(filePrefix + fileSuffix + '_h')
+        with ShipTimings.measure('model-template-copy-and-bind', self):
+            _loadSailActorModel(self.sailActor, filePrefix + fileSuffix + '_h',
+                                self.dna.baseTeam, self.dna.posIndex)
         with ShipTimings.measure('animation-load-and-bind', self):
             self.sailActor.loadAnims(self.SailAnimDict)
-        sailNodePrefix = 'sail_%d' % self.dna.posIndex
-        with ShipTimings.measure('actor-prepare-faction-geometry', self):
+        with ShipTimings.measure('actor-subpart-setup', self):
             self.sailActor.makeSubpart('mast', [
                 'def_mast_base',
                 'def_mast_0',
                 'def_mast_1'], [])
             self.sailActor.setSubpartsComplete(True)
-            self.sailActor.findAllMatches('**/+ModelNode').detach()
-            if self.dna.baseTeam == PiratesGlobals.PLAYER_TEAM:
-                self.sailActor.findAllMatches('**/%s_b_high' % sailNodePrefix).detach()
-                self.sailActor.findAllMatches('**/%s_c_high' % sailNodePrefix).detach()
-            elif self.dna.baseTeam == PiratesGlobals.NAVY_TEAM:
-                self.sailActor.findAllMatches('**/%s_a_high' % sailNodePrefix).detach()
-                self.sailActor.findAllMatches('**/%s_c_high' % sailNodePrefix).detach()
-            elif self.dna.baseTeam == PiratesGlobals.TRADING_CO_TEAM:
-                self.sailActor.findAllMatches('**/%s_a_high' % sailNodePrefix).detach()
-                self.sailActor.findAllMatches('**/%s_b_high' % sailNodePrefix).detach()
         
+        # Keep both flatten passes on this sail's bound Actor. Its Character
+        # and the GeomNode's later damage/texture state are instance-owned.
         with ShipTimings.measure('flatten', self):
             self.sailActor.flattenStrong()
             self.character = self.sailActor.find('**/+Character')
