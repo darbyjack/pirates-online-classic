@@ -77,12 +77,6 @@ class CannonPort(NodePath):
         # created (see _getOpenIval/_getCloseIval)
 
     def delete(self):
-        self._prepareDelete()
-        self._removeProp()
-        self._removePortNode()
-        self._removeCollisionNode()
-
-    def _prepareDelete(self):
         # stop any lazily created intervals before the actor goes away,
         # and bar play* from resurrecting them on the removed node...
         self._isEnabled = 0
@@ -92,17 +86,12 @@ class CannonPort(NodePath):
                 ival.pause()
                 setattr(self, attr, None)
 
-    def _removeProp(self):
         prop = getattr(self, 'prop', None)
         if prop:
             prop.clearPythonData()
             prop.removeNode()
-
-    def _removePortNode(self):
         self.removeNode()
         self.__parent = None
-
-    def _removeCollisionNode(self):
         if self.collSphereNodePath:
             self.collSphereNodePath.removeNode()
 

@@ -166,10 +166,7 @@ class CachedShipData(CachedDOData):
                 for side in self.broadside[0]:
                     for cannonPort in side:
                         if cannonPort:
-                            actions.extend(((cannonPort._prepareDelete, ()),
-                                            (cannonPort._removeProp, ()),
-                                            (cannonPort._removePortNode, ()),
-                                            (cannonPort._removeCollisionNode, ())))
+                            actions.append((cannonPort.delete, ()))
 
         with ShipTimings.measure('flush.hull-cabin'):
             if self.hull:
