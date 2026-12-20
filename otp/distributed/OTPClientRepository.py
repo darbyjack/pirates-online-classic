@@ -1957,12 +1957,31 @@ class OTPClientRepository(ClientRepositoryBase):
         with ShipTimings.measure('interest.generate-sort', self):
             generates.sort(key=lambda x: x[3])  # sort by classId
         with ShipTimings.measure('interest.generate-replay', self):
+            classTotals = {}
+            trackClassTimings = ShipTimings.isActive()
+            replayStarted = time.perf_counter()
             for doId, parentId, zoneId, classId, dg, other in generates:
                 di = DatagramIterator(dg)
                 # MsgType (2), zoneId, doId, parentId (3x4), classId (2)
                 di.skipBytes(16)
                 self.__doId2pendingInterest.pop(doId, None)
-                self.__doGenerate(doId, parentId, zoneId, classId, di, other)
+                if trackClassTimings:
+                    className = self.dclassesByNumber[classId].getName()
+                    started = time.perf_counter()
+                    with ShipTimings.measure('interest.generate-replay.' + className, self):
+                        self.__doGenerate(doId, parentId, zoneId, classId, di, other)
+                    count, elapsed = classTotals.get(className, (0, 0.0))
+                    classTotals[className] = count + 1, elapsed + (time.perf_counter() - started) * 1000
+                else:
+                    self.__doGenerate(doId, parentId, zoneId, classId, di, other)
+
+            replayElapsed = (time.perf_counter() - replayStarted) * 1000
+            if trackClassTimings and replayElapsed >= 25:
+                classes = ', '.join('%s %.1f ms x%d' % (name, elapsed, count)
+                                    for name, (count, elapsed) in sorted(
+                                        classTotals.items(), key=lambda item: item[1][1], reverse=True)[:8])
+                ShipTimings.report('interest generate batch %s objects %.1f ms inclusive: %s' %
+                                   (len(generates), replayElapsed, classes))
 
         # Also play back any messages, if we have those too:
         self.__playBackMessages(handle)
@@ -1976,10 +1995,28 @@ class OTPClientRepository(ClientRepositoryBase):
             for dg in self.__pendingMessages[handle]:
                 di = DatagramIterator(dg)
                 msgType = di.getUint16()
-                if self.handler is None:
-                    self.handleMessageType(msgType, di)
-                else:
-                    self.handler(msgType, di)
+                msgName = MsgId2Names.get(msgType, str(msgType))
+                if isinstance(msgName, (list, tuple)):
+                    msgName = str(msgName[0]) if msgName else str(msgType)
+                stage = 'interest.update-replay.' + str(msgName)
+                if ShipTimings.isActive() and msgType == CLIENT_OBJECT_SET_FIELD:
+                    info = DatagramIterator(dg)
+                    info.getUint16()
+                    doId = info.getUint32()
+                    distObj = self.doId2do.get(doId) or self.doId2ownerView.get(doId)
+                    dclass = getattr(distObj, 'dclass', None)
+                    if dclass is not None:
+                        stage += '.' + dclass.getName()
+                        try:
+                            field = dclass.getFieldByIndex(info.getUint16())
+                            stage += '.' + field.getName()
+                        except (AttributeError, IndexError, TypeError):
+                            pass
+                with ShipTimings.measure(stage, self):
+                    if self.handler is None:
+                        self.handleMessageType(msgType, di)
+                    else:
+                        self.handler(msgType, di)
 
         del self.__pendingMessages[handle]
 

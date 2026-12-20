@@ -8,6 +8,7 @@ from direct.actor import Actor
 from pirates.piratesbase import PiratesGlobals
 from pirates.piratesbase import PLocalizer
 from pirates.ship import ShipGlobals
+from pirates.ship import ShipTimings
 from pirates.battle import CannonGlobals
 from pirates.battle import WeaponGlobals
 from pirates.piratesbase.PiratesGlobals import *
@@ -148,7 +149,8 @@ class Mast(DirectObject.DirectObject, NodePath, ShipPart.ShipPart):
         self.mastsState = [
             0] * mastHeight
         filePrefix = self.getPrefix(self.dna.mastType)
-        (self.prop, self.locators) = ShipGlobals.getMast('%s%s_%s' % (filePrefix, mastHeight, self.dna.posIndex))
+        with ShipTimings.measure('actor-copy', self):
+            (self.prop, self.locators) = ShipGlobals.getMast('%s%s_%s' % (filePrefix, mastHeight, self.dna.posIndex))
         textureType = MastDNA.TextureDict.get(self.dna.textureIndex)
         if textureType:
             self.mastTexture = self.card.find('**/' + textureType).findTexture('*')
@@ -156,33 +158,37 @@ class Mast(DirectObject.DirectObject, NodePath, ShipPart.ShipPart):
             self.mastTexture = None
         self.propCollisions = NodePath(ModelNode('mast-%d' % self.dna.posIndex))
         
-        try:
-            for i in range(mastHeight):
-                self.prop.play('Idle', partName = 'mast_%d_%d' % (i, self.dna.posIndex))
-        except:
-            self.notify.warning('failed call: self.prop.play("Idle")')
+        with ShipTimings.measure('idle-setup', self):
+            try:
+                for i in range(mastHeight):
+                    self.prop.play('Idle', partName = 'mast_%d_%d' % (i, self.dna.posIndex))
+            except:
+                self.notify.warning('failed call: self.prop.play("Idle")')
 
-        if self.locators:
-            self.locators.reparentTo(self.ship.root)
-            self.locators.stash()
+        with ShipTimings.measure('locator-attach', self):
+            if self.locators:
+                self.locators.reparentTo(self.ship.root)
+                self.locators.stash()
         
         self.geom_Low = self.prop.getLOD('low')
         self.geom_Medium = self.prop.getLOD('medium')
         self.geom_High = self.prop.getLOD('high')
         bounds = self.prop.getBounds()
         self.prop.setCenter(bounds.getApproxCenter())
-        if self.mastTexture:
-            self.replaceMastTexture(self.mastTexture, self.geom_High)
-            self.replaceMastTexture(self.mastTexture, self.geom_Medium)
-            self.replaceMastTexture(self.mastTexture, self.geom_Low)
+        with ShipTimings.measure('texture-setup', self):
+            if self.mastTexture:
+                self.replaceMastTexture(self.mastTexture, self.geom_High)
+                self.replaceMastTexture(self.mastTexture, self.geom_Medium)
+                self.replaceMastTexture(self.mastTexture, self.geom_Low)
         
         if self.dna.baseTeam not in [
             PiratesGlobals.UNDEAD_TEAM,
             PiratesGlobals.FRENCH_UNDEAD_TEAM,
             PiratesGlobals.SPANISH_UNDEAD_TEAM]:
             if self.dna.mastType >= ShipGlobals.MAINMASTL1 and self.dna.mastType <= ShipGlobals.TRIMASTL5:
-                riggingPrefix = MastDNA.RiggingDict.get(self.dna.modelClass)
-                self.rigging = ShipGlobals.getRigging(riggingPrefix + str(self.dna.posIndex))
+                with ShipTimings.measure('rigging-setup', self):
+                    riggingPrefix = MastDNA.RiggingDict.get(self.dna.modelClass)
+                    self.rigging = ShipGlobals.getRigging(riggingPrefix + str(self.dna.posIndex))
 
         self.prop.reparentTo(self)
         self.loaded = True

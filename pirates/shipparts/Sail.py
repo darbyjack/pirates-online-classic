@@ -191,23 +191,25 @@ class Sail(NodePath, ShipPart.ShipPart):
         
         with ShipTimings.measure('model-read-and-bind', self):
             self.sailActor.loadModel(filePrefix + fileSuffix + '_h')
-        self.sailActor.loadAnims(self.SailAnimDict)
+        with ShipTimings.measure('animation-load-and-bind', self):
+            self.sailActor.loadAnims(self.SailAnimDict)
         sailNodePrefix = 'sail_%d' % self.dna.posIndex
-        self.sailActor.makeSubpart('mast', [
-            'def_mast_base',
-            'def_mast_0',
-            'def_mast_1'], [])
-        self.sailActor.setSubpartsComplete(True)
-        self.sailActor.findAllMatches('**/+ModelNode').detach()
-        if self.dna.baseTeam == PiratesGlobals.PLAYER_TEAM:
-            self.sailActor.findAllMatches('**/%s_b_high' % sailNodePrefix).detach()
-            self.sailActor.findAllMatches('**/%s_c_high' % sailNodePrefix).detach()
-        elif self.dna.baseTeam == PiratesGlobals.NAVY_TEAM:
-            self.sailActor.findAllMatches('**/%s_a_high' % sailNodePrefix).detach()
-            self.sailActor.findAllMatches('**/%s_c_high' % sailNodePrefix).detach()
-        elif self.dna.baseTeam == PiratesGlobals.TRADING_CO_TEAM:
-            self.sailActor.findAllMatches('**/%s_a_high' % sailNodePrefix).detach()
-            self.sailActor.findAllMatches('**/%s_b_high' % sailNodePrefix).detach()
+        with ShipTimings.measure('actor-prepare-faction-geometry', self):
+            self.sailActor.makeSubpart('mast', [
+                'def_mast_base',
+                'def_mast_0',
+                'def_mast_1'], [])
+            self.sailActor.setSubpartsComplete(True)
+            self.sailActor.findAllMatches('**/+ModelNode').detach()
+            if self.dna.baseTeam == PiratesGlobals.PLAYER_TEAM:
+                self.sailActor.findAllMatches('**/%s_b_high' % sailNodePrefix).detach()
+                self.sailActor.findAllMatches('**/%s_c_high' % sailNodePrefix).detach()
+            elif self.dna.baseTeam == PiratesGlobals.NAVY_TEAM:
+                self.sailActor.findAllMatches('**/%s_a_high' % sailNodePrefix).detach()
+                self.sailActor.findAllMatches('**/%s_c_high' % sailNodePrefix).detach()
+            elif self.dna.baseTeam == PiratesGlobals.TRADING_CO_TEAM:
+                self.sailActor.findAllMatches('**/%s_a_high' % sailNodePrefix).detach()
+                self.sailActor.findAllMatches('**/%s_b_high' % sailNodePrefix).detach()
         
         with ShipTimings.measure('flatten', self):
             self.sailActor.flattenStrong()
@@ -217,19 +219,21 @@ class Sail(NodePath, ShipPart.ShipPart):
             self.sailGeom.flattenStrong()
         self.sailGeom.node().setPreserved(True)
         if self.dna.baseTeam == PiratesGlobals.NAVY_TEAM:
-            self.addNavyColors(random.choice(NavySailDict))
+            with ShipTimings.measure('navy-color-setup', self):
+                self.addNavyColors(random.choice(NavySailDict))
         
-        self.initDestruction()
-        self.sailFSM = SailFSM(self)
-        self.sailFSM.parentDoId = self.doId
-        if self.currAnim:
-            self.setAnimState(self.currAnim)
-        
-        if config.GetBool('enable-sail-colls-in-port', 0):
-            self.enableCollisions()
-        
-        self.loaded = True
-        self.sailGeom.setTexture(self.holeLayer, self.blankTex)
+        with ShipTimings.measure('damage-animation-collision-setup', self):
+            self.initDestruction()
+            self.sailFSM = SailFSM(self)
+            self.sailFSM.parentDoId = self.doId
+            if self.currAnim:
+                self.setAnimState(self.currAnim)
+
+            if config.GetBool('enable-sail-colls-in-port', 0):
+                self.enableCollisions()
+
+            self.loaded = True
+            self.sailGeom.setTexture(self.holeLayer, self.blankTex)
 
     def setLogo(self, logoIndex):
         if logoIndex != self.logoOverride:

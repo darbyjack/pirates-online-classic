@@ -87,6 +87,7 @@ _pendingShipCleanup = deque()
 _shipCleanupTask = None
 MaxPendingShipCleanup = 512
 ShipCleanupBudgetMs = 2
+_lastShipCleanupDepth = 0
 
 
 def _runShipCleanupAction(method, args):
@@ -101,9 +102,10 @@ def _runShipCleanupAction(method, args):
 def _finishShipCleanup(task):
     global _shipCleanupTask
     started = perf_counter()
-    while _pendingShipCleanup and (perf_counter() - started) * 1000 < ShipCleanupBudgetMs:
-        method, args = _pendingShipCleanup.popleft()
-        _runShipCleanupAction(method, args)
+    with ShipTimings.measure('flush.queue-drain'):
+        while _pendingShipCleanup and (perf_counter() - started) * 1000 < ShipCleanupBudgetMs:
+            method, args = _pendingShipCleanup.popleft()
+            _runShipCleanupAction(method, args)
 
     if not _pendingShipCleanup:
         _shipCleanupTask = None
@@ -113,7 +115,7 @@ def _finishShipCleanup(task):
 
 
 def _queueShipCleanup(actions):
-    global _shipCleanupTask
+    global _shipCleanupTask, _lastShipCleanupDepth
     if not actions:
         return
 
@@ -124,6 +126,12 @@ def _queueShipCleanup(actions):
         return
 
     _pendingShipCleanup.extend(actions)
+    depth = len(_pendingShipCleanup)
+    if depth >= 256 and depth >= _lastShipCleanupDepth + 128:
+        ShipTimings.report('cached ship cleanup backlog %s actions' % depth)
+        _lastShipCleanupDepth = depth
+    elif depth < 128:
+        _lastShipCleanupDepth = 0
     if _shipCleanupTask is None:
         _shipCleanupTask = taskMgr.add(_finishShipCleanup, 'flush-cached-ship-data', sort=80)
 
