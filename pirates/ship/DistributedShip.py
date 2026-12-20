@@ -115,36 +115,42 @@ class CachedShipData(CachedDOData):
 
     @ShipTimings.timed
     def flush(self):
-        if self.broadside:
-            for side in self.broadside[0]:
-                for cannonPort in side:
-                    if cannonPort:
-                        cannonPort.delete()
+        with ShipTimings.measure('flush.broadsides'):
+            if self.broadside:
+                for side in self.broadside[0]:
+                    for cannonPort in side:
+                        if cannonPort:
+                            cannonPort.delete()
 
-        if self.hull:
-            self.hull[0].unloadModel()
-            self.hull[0].disable()
-            self.hull[0].delete()
+        with ShipTimings.measure('flush.hull-cabin'):
+            if self.hull:
+                self.hull[0].unloadModel()
+                self.hull[0].disable()
+                self.hull[0].delete()
 
-        if self.cabin:
-            self.cabin[0].unloadModel()
-            self.cabin[0].disable()
-            self.cabin[0].delete()
+            if self.cabin:
+                self.cabin[0].unloadModel()
+                self.cabin[0].disable()
+                self.cabin[0].delete()
 
-        for mast in list(self.sails.values()):
-            for sail in list(mast.values()):
-                self._releaseProp(sail)
-                sail[0].delete()
+        with ShipTimings.measure('flush.sails'):
+            for mast in list(self.sails.values()):
+                for sail in list(mast.values()):
+                    self._releaseProp(sail)
+                    sail[0].delete()
 
-        for mast in list(self.masts.values()):
-            self._releaseProp(mast)
-            mast[0].delete()
+        with ShipTimings.measure('flush.masts'):
+            for mast in list(self.masts.values()):
+                self._releaseProp(mast)
+                mast[0].delete()
 
-        for entry in list(self.cannons.values()):
-            cannon = entry[0]
-            cannon.delete()
+        with ShipTimings.measure('flush.cannons'):
+            for entry in list(self.cannons.values()):
+                cannon = entry[0]
+                cannon.delete()
 
-        self.locators.detachNode()
+        with ShipTimings.measure('flush.locators'):
+            self.locators.detachNode()
 
     def _releaseProp(self, entry):
         # The client agent removes a ship's parts some time after the ship itself, so a
@@ -895,7 +901,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
             self.lookAtDummy.removeNode()
             self.lookAtDummy = None
 
-        self.wake = None
+        self.removeWake()
         self.windConeEffect = None
         self.curAttackAnim = None
         self.fader = None
