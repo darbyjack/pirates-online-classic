@@ -1126,6 +1126,44 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
             self.notify.warning('ship not in a state for optimizing (may already be optimized)')
             return
 
+        # Hull/cabin templates already have flattened colored panels and
+        # static geometry. NPC ships do not need to re-flatten all of their
+        # live actors to combine those static pieces.
+        if (self.isNpc and config.GetBool('want-ship-static-only-flatten', True) and
+                not config.GetBool('show-ship-lods', False) and
+                self.hull[0].hasPreparedGeometry() and
+                (not self.cabin or self.cabin[0].hasPreparedGeometry())):
+            self._optimizeStaticShipGeom()
+        else:
+            self._optimizeFullShipGeom()
+
+        with ShipTimings.measure('optimize.tag-floors', self):
+            for floor in self.modelCollisions.findAllMatches('**/*floors*'):
+                floor.node().setIntoCollideMask(floor.node().getIntoCollideMask() | PiratesGlobals.TargetBitmask)
+                floor.setTag('shipId', str(self.doId))
+
+        self.optimized = True
+
+    def _optimizeStaticShipGeom(self):
+        with ShipTimings.measure('optimize.static-flatten-and-bounds', self):
+            for static in (self.highStatic, self.mediumStatic, self.lowStatic):
+                static.flattenStrong()
+            # Preserve the original full-sail bounds preparation without
+            # cutting material state or rebinding every animated ship part.
+            for mast in self.sails.values():
+                for sail, _ in mast.values():
+                    state = sail.sailFSM.state
+                    if state != 'Idle':
+                        sail.setAnimState('Off')
+                        sail.setAnimState('Idle')
+                    sail.sailActor.fixBounds()
+                    sail.sailActor.getBounds()
+                    if state != 'Idle':
+                        sail.setAnimState('Off')
+                        sail.setAnimState(state)
+            self.modelGeom.getBounds()
+
+    def _optimizeFullShipGeom(self):
         with ShipTimings.measure('optimize.prepare', self):
             self.hull[0].cutState()
             sailStates = {}
@@ -1177,12 +1215,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
                 if entry[0]:
                     entry[0].prop.postFlatten()
 
-        with ShipTimings.measure('optimize.tag-floors', self):
-            for floor in self.modelCollisions.findAllMatches('**/*floors*'):
-                floor.node().setIntoCollideMask(floor.node().getIntoCollideMask() | PiratesGlobals.TargetBitmask)
-                floor.setTag('shipId', str(self.doId))
 
-        self.optimized = True
 
     def setDeploy(self, deployState, timestamp):
         if deployState:

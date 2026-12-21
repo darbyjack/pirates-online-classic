@@ -8,7 +8,7 @@ from panda3d.core import TextureStage, Thread, VirtualFileSystem, getModelPath
 from pirates.piratesbase import PiratesGlobals
 from pirates.ship import ShipGlobals
 from pirates.ship import ShipTimings
-from pirates.shipparts import HullDNA, MastDNA, SailDNA
+from pirates.shipparts import CabinDNA, HullDNA, MastDNA, SailDNA
 
 
 HiddenSails = {
@@ -139,6 +139,8 @@ class ShipFlatCache:
         self._requestToken = 0
         self._sailsComplete = False
         self._warmingSails = False
+        self._hullsComplete = False
+        self._warmingHulls = False
         self._hits = self._misses = 0
         self._missReasons = {}
         self._warmStarted = None
@@ -228,6 +230,9 @@ class ShipFlatCache:
             elif self._preloadParts and not self._sailsComplete:
                 self._warmingSails = True
                 self._steps = self._warmSailTemplates()
+            elif self._preloadParts and not self._hullsComplete and not self._warmShips:
+                self._warmingHulls = True
+                self._steps = self._warmHullTemplates()
             else:
                 if not self._warmShips:
                     self._task = None
@@ -243,7 +248,8 @@ class ShipFlatCache:
 
         try:
             with ShipTimings.measure('warmup.prepare-part' if self._warmingParts else
-                                     'warmup.prepare-sail' if self._warmingSails else 'warmup.prepare-flat'):
+                                     'warmup.prepare-sail' if self._warmingSails else
+                                     'warmup.prepare-hull' if self._warmingHulls else 'warmup.prepare-flat'):
                 work = self._steps.send(self._result)
         except StopIteration:
             self._steps = None
@@ -253,6 +259,9 @@ class ShipFlatCache:
             elif self._warmingSails:
                 self._sailsComplete = True
                 self._warmingSails = False
+            elif self._warmingHulls:
+                self._hullsComplete = True
+                self._warmingHulls = False
             self._activeRecipe = None
             self._warmModelClass = None
         else:
@@ -359,6 +368,34 @@ class ShipFlatCache:
                            (count, Sail._getPreparedSailActor.cache_info().currsize,
                             Sail._getSailCollisionTemplate.cache_info().currsize))
 
+    def _warmHullTemplates(self):
+        from pirates.shipparts import SplattableObject
+        helper = SplattableObject.SplattableObject()
+        NodePath.__init__(helper, 'ship-hull-warmup')
+        seen = set()
+        for shipClass, _, _ in warmShipRecipes():
+            if shipClass in seen:
+                continue
+            seen.add(shipClass)
+            data = ShipGlobals.getShipConfigAll(shipClass)
+            # Match the hull/cabin fields sent by the authored AI recipe.
+            dna = HullDNA.HullDNA()
+            dna.setShipClass(data['setShipClass'])
+            for field in SplattableObject.ColorFields:
+                setattr(dna, field, data.get('set' + field[0].upper() + field[1:], []))
+            helper.dna = dna
+            for prefix, cabin in ((HullDNA.HullDict.get(dna.modelClass), False),
+                                  (CabinDNA.CabinDict.get(data.get('setCabinType')), True)):
+                if not prefix or prefix + '-geometry_High' not in ShipGlobals.shipGeoms:
+                    continue
+                try:
+                    yield from helper.warmGeometry(prefix, cabin)
+                except (IOError, AssertionError) as err:
+                    ShipTimings.report('hull/cabin warmup skipped %s: %s' % (prefix, err))
+        ShipTimings.report('hull/cabin warmup complete | %s templates | %s collisions' %
+                           (len(SplattableObject._preparedGeometry),
+                            SplattableObject._collisionTemplate.cache_info().currsize))
+
     def _buildWarmTemplate(self, shipClass, modelClass, team, siegeTeam=None):
         hullPrefix = HullDNA.HullFlatDict.get(modelClass)
         locatorPrefix = HullDNA.HullDict.get(modelClass)
@@ -430,6 +467,7 @@ class ShipFlatCache:
         self._requestStarted = None
         self._warmingParts = False
         self._warmingSails = False
+        self._warmingHulls = False
 
     def cancelTemplateBuild(self):
         # Raw part assets serve all zones and can finish after world entry.
@@ -458,8 +496,12 @@ class ShipFlatCache:
         if self._missReasons:
             ShipTimings.report('flat cache miss reasons: %s' % self._missReasons)
         self._missReasons.clear()
+        hullModule = sys.modules.get('pirates.shipparts.SplattableObject')
+        if hullModule is not None:
+            hullModule.clearPreparedGeometry()
         self._partsComplete = False
         self._sailsComplete = False
+        self._hullsComplete = False
         self._warmingSails = False
         self._started = False
         self._hits = self._misses = 0

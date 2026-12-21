@@ -370,3 +370,23 @@ class SailAudioTests(unittest.TestCase):
             fsm.enterRolldown()
             self.assertEqual([call.args[0] for call in loadSfx.call_args_list],
                              ['audio/sfx_ship_sails-furl.mp3', 'audio/sfx_ship_sails-unfurl.mp3'])
+
+
+class StaticShipFlattenTests(unittest.TestCase):
+
+    def test_static_path_does_not_reflatten_or_rebind_animating_parts(self):
+        idle = Mock(sailFSM=SimpleNamespace(state='Idle'))
+        tied = Mock(sailFSM=SimpleNamespace(state='TiedUp'))
+        ship = SimpleNamespace(highStatic=Mock(), mediumStatic=Mock(), lowStatic=Mock(),
+                               modelGeom=Mock(), sails={0: {0: (idle, None), 1: (tied, None)}})
+        DistributedShip._optimizeStaticShipGeom(ship)
+        for static in (ship.highStatic, ship.mediumStatic, ship.lowStatic):
+            static.flattenStrong.assert_called_once_with()
+        ship.modelGeom.flattenStrong.assert_not_called()
+        ship.modelGeom.getBounds.assert_called_once_with()
+        idle.setAnimState.assert_not_called()
+        self.assertEqual([call.args[0] for call in tied.setAnimState.call_args_list],
+                         ['Off', 'Idle', 'Off', 'TiedUp'])
+        for sail in (idle, tied):
+            sail.sailActor.fixBounds.assert_called_once()
+            sail.sailActor.postFlatten.assert_not_called()
