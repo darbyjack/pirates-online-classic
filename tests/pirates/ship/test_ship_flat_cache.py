@@ -182,3 +182,41 @@ def test_part_warmup_is_queued_before_flat_template_work(shipFlat, monkeypatch):
     assert cache._warmingParts
     cache.cancelWarmup()
     task.remove.assert_called_once_with()
+
+
+def test_all_authored_configs_and_siege_recipes_warm_without_eviction(shipFlat):
+    recipes = list(shipFlat.warmShipRecipes())
+    globals = shipFlat.ShipGlobals
+    assert len(recipes) == len(set(recipes))
+    assert {shipClass for shipClass, _, _ in recipes} == {
+        shipClass for shipClass in globals.PLAYER_SHIPS + (globals.DINGHY,) + tuple(globals.shipData)
+        if globals.getShipConfigAll(shipClass)}
+    assert (globals.WARSHIPL3, globals.PLAYER_TEAM, 0) in recipes
+    assert (globals.WARSHIPL3, globals.PLAYER_TEAM, 1) in recipes
+    assert (globals.WARSHIPL3, globals.PLAYER_TEAM, 2) in recipes
+    for shipClass, team, siege in recipes:
+        assert team == globals.getShipTeam(shipClass)
+        if team != globals.PLAYER_TEAM:
+            assert siege is None
+
+    cache = shipFlat.ShipFlatCache()
+    for key in recipes:
+        cache.store(key, NodePath('Flat'))
+    assert len(cache._templates) == len(recipes)
+    assert len(set(shipFlat.warmSailRecipes())) == len(list(shipFlat.warmSailRecipes()))
+    assert len(list(shipFlat.warmSailRecipes())) > 32
+
+
+def test_cancelled_recipe_retries_and_late_callback_is_ignored(shipFlat):
+    from collections import deque
+    cache = shipFlat.ShipFlatCache()
+    recipe = next(shipFlat.warmShipRecipes())
+    cache._warmShips = deque()
+    cache._activeRecipe = recipe
+    cache._request = Mock()
+    cache._requestStarted = (0, 'cancelled')
+    oldToken = cache._requestToken
+    cache._cancelStep(retry=True)
+    assert list(cache._warmShips) == [recipe]
+    cache._warmReady(oldToken, NodePath('stale'))
+    assert cache._result is None

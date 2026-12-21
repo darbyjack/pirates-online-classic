@@ -1,6 +1,8 @@
 from contextlib import contextmanager
 from functools import wraps
 import gc
+import os
+import sys
 from threading import get_ident
 from time import perf_counter
 
@@ -24,6 +26,36 @@ _phaseStarts = {}
 def report(message):
     if Enabled.getValue():
         print('[ship-timing] ' + message)
+
+
+def processMemoryMB():
+    # Current resident memory, not peak RSS. Windows and Linux are the
+    # development targets; unsupported platforms can omit this diagnostic.
+    try:
+        if sys.platform == 'win32':
+            import ctypes
+            from ctypes import wintypes
+
+            class ProcessMemoryCounters(ctypes.Structure):
+                _fields_ = [('cb', wintypes.DWORD), ('PageFaultCount', wintypes.DWORD)] + [
+                    (name, ctypes.c_size_t) for name in (
+                        'PeakWorkingSetSize', 'WorkingSetSize', 'QuotaPeakPagedPoolUsage',
+                        'QuotaPagedPoolUsage', 'QuotaPeakNonPagedPoolUsage',
+                        'QuotaNonPagedPoolUsage', 'PagefileUsage', 'PeakPagefileUsage')]
+            counters = ProcessMemoryCounters()
+            counters.cb = ctypes.sizeof(counters)
+            getProcess = ctypes.windll.kernel32.GetCurrentProcess
+            getProcess.restype = wintypes.HANDLE
+            getMemory = ctypes.windll.psapi.GetProcessMemoryInfo
+            getMemory.argtypes = (wintypes.HANDLE, ctypes.POINTER(ProcessMemoryCounters), wintypes.DWORD)
+            if getMemory(getProcess(), ctypes.byref(counters), counters.cb):
+                return round(counters.WorkingSetSize / 1048576, 1)
+        elif sys.platform.startswith('linux'):
+            with open('/proc/self/statm') as stat:
+                return round(int(stat.read().split()[1]) * os.sysconf('SC_PAGE_SIZE') / 1048576, 1)
+    except (OSError, AttributeError, ValueError):
+        pass
+    return None
 
 
 def isActive():

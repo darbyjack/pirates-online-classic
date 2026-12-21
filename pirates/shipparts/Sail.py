@@ -23,7 +23,7 @@ from pirates.shipparts import ShipPart
 from pirates.shipparts import SplattableObject
 
 
-@lru_cache(maxsize=48)
+@lru_cache(maxsize=None)
 def _getSailCollisionTemplate(fileName):
     return loader.loadModelCopy(fileName)
 
@@ -52,6 +52,60 @@ def _loadSailActorModel(actor, fileName, baseTeam, posIndex):
     # The cached root stays detached and never receives animation/damage state.
     model = _getSailModelTemplate(fileName, baseTeam, posIndex).copyTo(NodePath())
     actor.loadModel(model, copy=False)
+
+
+def _sailAnimations(filePrefix, posIndex):
+    anims = {anim: filePrefix + suffix + '_new' for anim, suffix in SailDNA.DefaultAnimDict}
+    for i in range(posIndex + 2):
+        animName = 'break%sA' % i
+        anims[animName] = filePrefix + animName + '_new'
+    return anims
+
+
+@lru_cache(maxsize=None)
+def _getSailAnimBundle(fileName):
+    model = loader.loadModel(fileName, loaderOptions=Actor.Actor.animLoaderOptions, okMissing=True)
+    if model and (isinstance(model.node(), AnimBundleNode) or model.find('**/+AnimBundleNode')):
+        return model
+    # Some authored sail positions have no corresponding break animation.
+    # Keep the original lazy filename fallback for those cases.
+    return fileName
+
+
+@lru_cache(maxsize=None)
+def _getPreparedSailActor(filePrefix, fileSuffix, baseTeam, posIndex):
+    with ShipTimings.measure('template.prepare-actor'):
+        actor = Actor.Actor()
+        _loadSailActorModel(actor, filePrefix + fileSuffix + '_h', baseTeam, posIndex)
+        if not actor.find('**/+Character'):
+            actor.cleanup()
+            raise IOError('missing sail character %s%s' % (filePrefix, fileSuffix))
+        anims = {name: _getSailAnimBundle(path)
+                 for name, path in _sailAnimations(filePrefix, posIndex).items()}
+        actor.loadAnims(anims)
+        actor.makeSubpart('mast', ['def_mast_base', 'def_mast_0', 'def_mast_1'], [])
+        actor.setSubpartsComplete(True)
+        actor.flattenStrong()
+        geom = actor.find('**/+GeomNode')
+        geom.setTransparency(1)
+        geom.flattenStrong()
+        geom.node().setPreserved(True)
+        # No live animation controls, textures, damage, tags or FSMs on this
+        # detached Actor. copyActor makes a new Character and GeomNode.
+        return actor
+
+
+def warmSailTemplate(filePrefix, fileSuffix, baseTeam, posIndex):
+    _getPreparedSailActor(filePrefix, fileSuffix, baseTeam, posIndex)
+    _getSailCollisionTemplate(filePrefix + 'zero_coll_' + fileSuffix)
+    return True
+
+
+def clearSailTemplates():
+    _getPreparedSailActor.cache_clear()
+    _getSailAnimBundle.cache_clear()
+    _getSailModelTemplate.cache_clear()
+    _getSailCollisionTemplate.cache_clear()
 
 
 NavySailDict = {
@@ -208,34 +262,12 @@ class Sail(NodePath, ShipPart.ShipPart):
             fileSuffix = 'sail_' + str(self.dna.posIndex)
         filePrefix = self.currPrefix
         self.sailActor = Actor.Actor()
-        for anim in SailDNA.DefaultAnimDict:
-            self.SailAnimDict[anim[0]] = filePrefix + anim[1] + '_new'
-        
-        for i in range(self.dna.posIndex + 2):
-            animName = 'break' + str(i) + 'A'
-            self.SailAnimDict[animName] = filePrefix + animName + '_new'
-        
-        with ShipTimings.measure('model-template-copy-and-bind', self):
-            _loadSailActorModel(self.sailActor, filePrefix + fileSuffix + '_h',
-                                self.dna.baseTeam, self.dna.posIndex)
-        with ShipTimings.measure('animation-load-and-bind', self):
-            self.sailActor.loadAnims(self.SailAnimDict)
-        with ShipTimings.measure('actor-subpart-setup', self):
-            self.sailActor.makeSubpart('mast', [
-                'def_mast_base',
-                'def_mast_0',
-                'def_mast_1'], [])
-            self.sailActor.setSubpartsComplete(True)
-        
-        # Keep both flatten passes on this sail's bound Actor. Its Character
-        # and the GeomNode's later damage/texture state are instance-owned.
-        with ShipTimings.measure('flatten', self):
-            self.sailActor.flattenStrong()
-            self.character = self.sailActor.find('**/+Character')
-            self.sailGeom = self.sailActor.find('**/+GeomNode')
-            self.sailGeom.setTransparency(1)
-            self.sailGeom.flattenStrong()
-        self.sailGeom.node().setPreserved(True)
+        self.SailAnimDict = _sailAnimations(filePrefix, self.dna.posIndex)
+        with ShipTimings.measure('prepared-actor-copy', self):
+            template = _getPreparedSailActor(filePrefix, fileSuffix, self.dna.baseTeam, self.dna.posIndex)
+            self.sailActor.copyActor(template, 1)
+        self.character = self.sailActor.find('**/+Character')
+        self.sailGeom = self.sailActor.find('**/+GeomNode')
         if self.dna.baseTeam == PiratesGlobals.NAVY_TEAM:
             with ShipTimings.measure('navy-color-setup', self):
                 self.addNavyColors(random.choice(NavySailDict))

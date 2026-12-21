@@ -2,7 +2,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from panda3d.core import BamFile, Filename, NodePath
+from panda3d.core import BamFile, Filename, NodePath, RenderState
+from direct.actor.Actor import Actor
 
 from tests.pirates.ship.test_ship_ai import _TaskPatchedTestCase
 
@@ -20,7 +21,7 @@ class BamFakeLoader:
     def loadModelCopy(self, name):
         return NodePath(self.loadModel(name).node().copySubgraph())
 
-    def loadModel(self, name):
+    def loadModel(self, name, **kwargs):
         if name not in self._pool:
             self._pool[name] = self._load(name)
 
@@ -47,7 +48,7 @@ class SailCollisionOwnershipTests(_TaskPatchedTestCase):
         sailModule.loader = BamFakeLoader()
         sailModule.loader.loadModelCopy = Mock(wraps=sailModule.loader.loadModelCopy)
         sailModule._getSailCollisionTemplate.cache_clear()
-        self.addCleanup(sailModule._getSailCollisionTemplate.cache_clear)
+        self.addCleanup(sailModule.clearSailTemplates)
         self.addCleanup(self._restoreLoader)
 
     def _restoreLoader(self):
@@ -93,6 +94,48 @@ class SailCollisionOwnershipTests(_TaskPatchedTestCase):
         first.unloadCollisions()
         self.assertEqual(second.collisions.getParent(), second.propCollisions)
         self.assertFalse(second.collisions.isEmpty())
+
+
+    def test_prepared_sail_copies_own_animation_and_damage_state(self):
+        from pirates.piratesbase import PiratesGlobals
+        prefix = 'models/char/mainmast_square_'
+        # The warmup allows absent optional animations to retain their
+        # original filename. This BAM-backed loader mimics okMissing.
+        realLoad = sailModule.loader.loadModel
+        def load(name, **kwargs):
+            if kwargs.get('okMissing') and not Filename('../resources/phase_3/' + name + '.bam').exists():
+                return None
+            return realLoad(name, **kwargs)
+        sailModule.loader.loadModel = load
+        sailModule.clearSailTemplates()
+        template = sailModule._getPreparedSailActor(prefix, 'sail_0', PiratesGlobals.PLAYER_TEAM, 0)
+        first, second = Actor(), Actor()
+        try:
+            first.copyActor(template, 1)
+            second.copyActor(template, 1)
+            self.assertNotEqual(first.getPartBundle('modelRoot'), second.getPartBundle('modelRoot'))
+            firstControl = first.getAnimControls('Idle', partName='mast', allowAsyncBind=False)[0]
+            secondControl = second.getAnimControls('Idle', partName='mast', allowAsyncBind=False)[0]
+            self.assertNotEqual(firstControl, secondControl)
+            firstControl.pose(0)
+            secondControl.pose(3)
+            self.assertEqual(firstControl.getFrame(), 0)
+            self.assertEqual(secondControl.getFrame(), 3)
+            firstGeom = first.find('**/+GeomNode').node()
+            secondGeom = second.find('**/+GeomNode').node()
+            templateGeom = template.find('**/+GeomNode').node()
+            original = secondGeom.getGeomState(0)
+            firstGeom.setGeomState(0, RenderState.makeEmpty())
+            self.assertNotEqual(firstGeom, secondGeom)
+            self.assertEqual(secondGeom.getGeomState(0), original)
+            self.assertEqual(templateGeom.getGeomState(0), original)
+            first.cleanup()
+            self.assertEqual(secondControl.getFrame(), 3)
+            self.assertFalse(second.find('**/+GeomNode').isEmpty())
+            self.assertIs(template, sailModule._getPreparedSailActor(prefix, 'sail_0', PiratesGlobals.PLAYER_TEAM, 0))
+        finally:
+            first.cleanup()
+            second.cleanup()
 
 
 if __name__ == '__main__':
