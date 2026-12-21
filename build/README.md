@@ -59,8 +59,11 @@ pip install -r requirements-build.txt
 runners (Windows Server 2022 with Visual Studio's clang-cl, macOS 15 on Apple Silicon, Ubuntu 22.04 for an old
 enough glibc), each with Python 3.12 and `requirements-build.txt`.
 
-- **Pushing to `master`** builds all three clients and attaches the archives as
-  workflow artifacts. Branch builds do not publish a release.
+- **Pull requests** run workflow lint and the full headless test suite with a
+  sparse resources checkout. No release client compilation or publishing runs.
+- **Pushing to `master`** runs those checks and then builds all three clients,
+  attaching the archives as workflow artifacts. New pushes cancel outdated
+  builds. Branch builds do not publish a release.
 - **Pushing a new tag like `v1.2.3` or `beta-v1.2.3`** builds version `1.2.3.0` and publishes a
   GitHub Release with the three archives, launcher manifests and compressed packs.
   Both tag formats publish to the latest release channel used by the launcher.
@@ -70,13 +73,17 @@ enough glibc), each with Python 3.12 and `requirements-build.txt`.
   retroactively run an existing tag.
 - **Run workflow** in the Actions tab builds by hand (version
   `0.0.0.<run number>`), optionally as a single executable. The archives
-  are attached to the run as artifacts.
+  are attached to the run as artifacts. Select `test_only` to run only the
+  headless checks.
 
 Archives are zips on Windows and macOS (`ditto` keeps the `.app` intact)
 and a `.tar.gz` on Linux (keeps the executable bits). The workflow pins the
 current `master` revision of `PiratesOnlineClassic/poc-resources` for all
 three builds and bundles its phase files; the builds aren't code signed.
-Nuitka's cache is kept between runs, so builds after the first are much faster.
+Nuitka's cache is reused between builds for the same runner, Python and installed
+dependencies. GitHub Actions are pinned to exact release commits, and Dependabot
+checks them weekly. Branch archives and failure logs are retained for 7 days,
+tag build artifacts for 30 days; GitHub release assets are unaffected.
 Before packaging, CI runs each compiled client with `--check-startup` to verify
 Panda3D and core game imports with a headless ShowBase, without connecting.
 The launcher fetches the latest release manifest and uses byte ranges to download

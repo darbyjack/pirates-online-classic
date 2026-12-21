@@ -1,0 +1,3 @@
+# Headless test suite (see docs/development.md).
+-r requirements.txt
+pytest==9.2.0

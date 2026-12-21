@@ -39,15 +39,20 @@ is `self.air.getDcFile().getClassByName('DistributedDinghy')`.
 ## Tests
 
 ```bash
-python3 -m pip install pytest
+python3 -m pip install -r requirements-test.txt
 ```
 
 ```bash
-python3 -m pytest -q
+python3 -m pytest -q --ignore=tests/pirates/piratesgui --ignore=tests/pirates/trades/test_trade_feedback_client.py
+python3 -m pytest -q tests/pirates/piratesgui
+python3 -m pytest -q tests/pirates/trades/test_trade_feedback_client.py
 ```
 
-Run them from the repository root. The suite is fast (well under a minute) and
-needs no running servers: tests build the objects they need with mocks and pack
+Run them from the repository root with the game resources in `../resources`.
+The GUI and trade GUI suites run in separate processes because they need a
+real ShowBase, whereas
+other tests replace global loader and font objects with mocks. No running servers
+are needed: tests build the objects they need with mocks and pack
 fields against the real dc files, so a field that doesn't match the dc fails
 there.
 

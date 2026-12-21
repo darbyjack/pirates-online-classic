@@ -2,11 +2,13 @@
 # (build/nuitka_build.py, see build/README.md). Nuitka can't cross-compile,
 # so each OS builds on its own runner.
 #
-# Runs on master pushes, version tags (v1.2.3 or beta-v1.2.3), and by hand.
+# Pull requests run the headless checks without compiling three clients.
+# Master pushes, version tags (v1.2.3 or beta-v1.2.3), and manual runs also build.
 # Only version tags publish a GitHub Release.
 name: Build client
 
 on:
+  pull_request:
   push:
     branches:
       - master
@@ -15,6 +17,10 @@ on:
       - 'beta-v*'
   workflow_dispatch:
     inputs:
+      test_only:
+        description: 'Run headless checks without compiling clients'
+        type: boolean
+        default: false
       onefile:
         description: 'Single executable instead of a folder (Windows/Linux)'
         type: boolean
@@ -23,6 +29,11 @@ on:
 permissions:
   contents: read
 
+# Cancel obsolete branch/PR runs, but never cancel a tagged or manual build.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
+
 env:
   NUITKA_CACHE_DIR: ${{ github.workspace }}/.nuitka-cache
 
@@ -30,6 +41,7 @@ jobs:
   resources:
     name: Select resources revision
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       revision: ${{ steps.revision.outputs.revision }}
     steps:
@@ -37,13 +49,93 @@ jobs:
         id: revision
         shell: bash
         run: |
-          set -o pipefail
+          set -euo pipefail
           revision=$(git ls-remote --exit-code https://github.com/PiratesOnlineClassic/poc-resources.git refs/heads/master | cut -f1)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Headless tests
+    needs: resources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          persist-credentials: false
+
+      - name: Check out test resources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: PiratesOnlineClassic/poc-resources
+          ref: ${{ needs.resources.outputs.revision }}
+          path: resources
+          persist-credentials: false
+          sparse-checkout: |
+            phase_2/etc
+            phase_2/maps
+            phase_2/models/fonts
+            phase_2/models/gui
+            phase_2/models/textureCards
+            phase_3/etc
+            phase_3/maps
+            phase_3/models/char
+            phase_3/models/gui
+            phase_3/models/shipparts
+            phase_4/maps
+            phase_4/models/gui
+            phase_4/models/shipparts
+            phase_4/models/textureCards
+            phase_5/maps
+            phase_5/models/shipparts
+
+      - name: Lint the workflows
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            --output "$archive"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          # 1.7.12 predates GitHub's queue: max concurrency option.
+          "$RUNNER_TEMP/actionlint" -color -ignore 'unexpected key "queue" for "concurrency" section'
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            source/requirements.txt
+            source/requirements-test.txt
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install -r requirements-test.txt
+          python -m pip check
+
+      - name: Run the test suite
+        run: >-
+          python -m pytest -q --ignore=tests/pirates/piratesgui
+          --ignore=tests/pirates/trades/test_trade_feedback_client.py
+
+      # GUI tests need a real ShowBase; other tests install global loader and
+      # font mocks. Run both GUI suites in fresh processes, not as skips.
+      - name: Run isolated GUI tests
+        run: python -m pytest -q tests/pirates/piratesgui
+
+      - name: Run isolated trade GUI tests
+        run: python -m pytest -q tests/pirates/trades/test_trade_feedback_client.py
 
   build:
     name: Build (${{ matrix.os }})
-    needs: resources
+    if: github.event_name != 'pull_request' && !inputs.test_only
+    needs: [resources, test]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 340
     strategy:
@@ -55,7 +147,6 @@ jobs:
             # MSVC runs out of heap compiling the module code Nuitka makes for the
             # big data modules (C1002 on pirates.quest.QuestDB), clang-cl from the
             # runner's Visual Studio compiles them, still linking with MSVC's tools
-            nuitka-args: --nuitka-arg=--clang
           - os: macos
             runner: macos-15
           # the binary needs a glibc at least as new as the build machine's,
@@ -64,17 +155,18 @@ jobs:
             runner: ubuntu-22.04
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # BUILD-INFO.txt records the git revision
-          fetch-depth: 0
+          # BUILD-INFO.txt only needs the checked-out commit.
+          persist-credentials: false
 
       - name: Check out game resources
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: PiratesOnlineClassic/poc-resources
           path: resources
           ref: ${{ needs.resources.outputs.revision }}
+          persist-credentials: false
 
       - name: Check game resources
         shell: bash
@@ -113,7 +205,8 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "label=$label" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
         with:
           python-version: '3.12'
           architecture: x64
@@ -128,25 +221,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y patchelf ccache
 
-      - name: Set up MSVC
-        if: matrix.os == 'windows'
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-
       - name: Install Python packages
         run: |
-          python -m pip install --upgrade pip
           python -m pip install -r requirements-build.txt
+          python -m pip check
+          python -m pip freeze > build-dependencies.txt
 
       # Nuitka keeps compiled C objects (and the downloads it makes) in its
       # cache folder, which makes every build after the first much faster
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.nuitka-cache
-          key: nuitka-${{ matrix.os }}-${{ hashFiles('requirements-build.txt') }}-${{ github.sha }}
+          key: nuitka-${{ matrix.runner }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements.txt', 'requirements-build.txt', 'build-dependencies.txt') }}-${{ github.sha }}
           restore-keys: |
-            nuitka-${{ matrix.os }}-${{ hashFiles('requirements-build.txt') }}-
+            nuitka-${{ matrix.runner }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements.txt', 'requirements-build.txt', 'build-dependencies.txt') }}-
 
       - name: Check the build
         run: python build/nuitka_build.py --dry-run --version ${{ steps.version.outputs.version }} --resources-dir resources
@@ -173,22 +261,45 @@ jobs:
           python -m unittest tests.pirates.ship.test_distributed_ship_deck_parenting
           tests.pirates.ship.test_ship_client_crashes -v
 
-      - name: Build
+      - name: Build (Linux/macOS)
+        if: matrix.os != 'windows'
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ONEFILE: ${{ inputs.onefile }}
+          BUILD_OS: ${{ matrix.os }}
         run: |
-          args=(--version "${{ steps.version.outputs.version }}"
+          args=(--version "$VERSION"
                 --jobs 4
                 --resources-dir "$GITHUB_WORKSPACE/resources"
                 --nuitka-arg=--assume-yes-for-downloads)
-          if [[ -n "${{ matrix.nuitka-args }}" ]]; then
-            args+=(${{ matrix.nuitka-args }})
-          fi
-          if [[ "${{ inputs.onefile }}" == "true" && "${{ matrix.os }}" != "macos" ]]; then
+          if [[ "$ONEFILE" == "true" && "$BUILD_OS" != "macos" ]]; then
             args+=(--onefile)
           fi
           # keep the output, so a failure can be reported below
           set -o pipefail
           python build/nuitka_build.py "${args[@]}" 2>&1 | tee build-output.log
+
+      - name: Build (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ONEFILE: ${{ inputs.onefile }}
+        run: |
+          # Use the runner's Visual Studio 2022 developer shell directly.
+          $python = (Get-Command python.exe -ErrorAction Stop).Source
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vs) { throw 'Visual Studio 2022 C++ tools not found' }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          Get-Command cl.exe -ErrorAction Stop | Out-Null
+          $buildArgs = @('--version', $env:VERSION, '--jobs', '4',
+            '--resources-dir', "$env:GITHUB_WORKSPACE/resources",
+            '--nuitka-arg=--assume-yes-for-downloads', '--nuitka-arg=--clang')
+          if ($env:ONEFILE -eq 'true') { $buildArgs += '--onefile' }
+          & $python build/nuitka_build.py @buildArgs 2>&1 | Tee-Object -FilePath build-output.log
+          exit $LASTEXITCODE
 
       - name: Check packaged Panda3D startup imports
         shell: bash
@@ -203,17 +314,25 @@ jobs:
           export POC_STARTUP_TEST_EXE="$client"
           python -m unittest tests.test_build_client_startup.ClientStartupTests.test_packaged_client_startup -v
 
-      # build logs are only shown to signed in users, annotations are public,
-      # so a failed build posts the end of it's output as one
+      # Keep the detailed build output in the job log and a separate artifact.
       - name: Report the build failure
         if: failure()
         shell: bash
         run: |
           if [[ -f build-output.log ]]; then
-            tail -n 60 build-output.log > build-tail.log
-            message=$(tr -d '\r' < build-tail.log | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
-            echo "::error title=Build failed (${{ matrix.os }})::$message"
+            tail -n 60 build-output.log
+            echo "::error title=Build failed (${{ matrix.os }})::See the build log and the build-log artifact."
           fi
+
+      - name: Upload failed build log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-log-${{ matrix.os }}
+          path: build-output.log
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
 
       - name: Package the release
         id: package
@@ -221,7 +340,8 @@ jobs:
         run: |
           cd dist/nuitka
           name="PiratesOnlineClassic-${{ matrix.os }}-${{ steps.version.outputs.label }}"
-          release_dir=$(ls -d PiratesOnlineClassic-${{ matrix.os }}* | head -n 1)
+          release_dir="PiratesOnlineClassic-${{ matrix.os }}"
+          [[ -d "$release_dir" ]]
           case "${{ matrix.os }}" in
             windows)
               7z a -tzip "$name.zip" "$release_dir" > /dev/null
@@ -261,33 +381,81 @@ jobs:
             --base-url "https://github.com/$REPOSITORY/releases/download/$TAG" \
             --launch "$launch" --server-version "$server_version"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.package.outputs.name }}
           path: ${{ steps.package.outputs.archive }}
           if-no-files-found: error
+          overwrite: true
           compression-level: 0
+          retention-days: ${{ github.ref_type == 'tag' && 30 || 7 }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.ref_type == 'tag'
         with:
           name: update-${{ matrix.os }}
           path: update/${{ matrix.os == 'macos' && 'mac' || matrix.os }}/*
           if-no-files-found: error
+          overwrite: true
           compression-level: 0
+          retention-days: ${{ github.ref_type == 'tag' && 30 || 7 }}
 
   release:
     name: Publish release
     if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Serialise publication so the latest-channel check cannot race another tag.
+    concurrency:
+      group: publish-client-release
+      queue: max
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Download client archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: PiratesOnlineClassic-*
           path: release
           merge-multiple: true
+
+      - name: Download launcher updates
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: update-*
+          path: release
+          merge-multiple: true
+
+      - name: Verify release assets
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          for asset in "PiratesOnlineClassic-windows-$TAG.zip" \
+                       "PiratesOnlineClassic-macos-$TAG.zip" \
+                       "PiratesOnlineClassic-linux-$TAG.tar.gz"; do
+            [[ -s "release/$asset" ]]
+          done
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          release = Path("release")
+          for platform in ("windows", "mac", "linux"):
+              manifest = json.loads((release / f"{platform}-manifest.json").read_text())
+              if manifest["version"] != os.environ["TAG"] or not manifest["files"]:
+                  raise ValueError(f"Invalid manifest for {platform}")
+              for entry in manifest["files"]:
+                  pack = Path(urlsplit(entry["download"]).path).name
+                  if not pack.startswith(f"{platform}-pack-") or not pack.endswith(".bin"):
+                      raise ValueError(f"Unexpected pack: {pack}")
+                  if entry["downloadOffset"] + entry["downloadSize"] > (release / pack).stat().st_size:
+                      raise ValueError(f"Truncated pack: {pack}")
+          PYTHON
 
       - name: Publish completed release
         shell: bash
