@@ -73,7 +73,6 @@ from otp.otpbase import OTPRender
 from . import ShipGlobals
 from . import ShipBalance
 from . import ShipFlat
-from . import ShipTimings
 from direct.fsm.StatePush import FunctionCall, AttrSetter
 import random
 import math
@@ -87,25 +86,14 @@ _pendingShipCleanup = deque()
 _shipCleanupTask = None
 MaxPendingShipCleanup = 512
 ShipCleanupBudgetMs = 2
-_lastShipCleanupDepth = 0
-
-
-def _runShipCleanupAction(method, args):
-    name = getattr(method, '__name__', 'part-cleanup')
-    part = getattr(method, '__self__', None)
-    if part is not None:
-        name = '%s.%s' % (type(part).__name__, name)
-    with ShipTimings.measure('flush.deferred.' + name):
-        method(*args)
 
 
 def _finishShipCleanup(task):
     global _shipCleanupTask
     started = perf_counter()
-    with ShipTimings.measure('flush.queue-drain'):
-        while _pendingShipCleanup and (perf_counter() - started) * 1000 < ShipCleanupBudgetMs:
-            method, args = _pendingShipCleanup.popleft()
-            _runShipCleanupAction(method, args)
+    while _pendingShipCleanup and (perf_counter() - started) * 1000 < ShipCleanupBudgetMs:
+        method, args = _pendingShipCleanup.popleft()
+        method(*args)
 
     if not _pendingShipCleanup:
         _shipCleanupTask = None
@@ -115,25 +103,19 @@ def _finishShipCleanup(task):
 
 
 def _queueShipCleanup(actions):
-    global _shipCleanupTask, _lastShipCleanupDepth
+    global _shipCleanupTask
     if not actions:
         return
 
     if len(_pendingShipCleanup) + len(actions) > MaxPendingShipCleanup:
-        ShipTimings.report('cached ship cleanup queue full; flushing %s actions synchronously' % len(actions))
         for method, args in actions:
-            _runShipCleanupAction(method, args)
+            method(*args)
         return
 
     _pendingShipCleanup.extend(actions)
-    depth = len(_pendingShipCleanup)
-    if depth >= 256 and depth >= _lastShipCleanupDepth + 128:
-        ShipTimings.report('cached ship cleanup backlog %s actions' % depth)
-        _lastShipCleanupDepth = depth
-    elif depth < 128:
-        _lastShipCleanupDepth = 0
     if _shipCleanupTask is None:
         _shipCleanupTask = taskMgr.add(_finishShipCleanup, 'flush-cached-ship-data', sort=80)
+
 
 def getRamSfx():
     hitSfxs = (base.loader.loadSfx('audio/wood_impact_1.mp3'), base.loader.loadSfx('audio/wood_impact_3.mp3'))
@@ -166,45 +148,38 @@ class CachedShipData(CachedDOData):
         self.sailProjectors = sailProjectors
         self.locators = locators
 
-    @ShipTimings.timed
     def flush(self):
         actions = []
-        with ShipTimings.measure('flush.broadsides'):
-            if self.broadside:
-                for side in self.broadside[0]:
-                    for cannonPort in side:
-                        if cannonPort:
-                            actions.append((cannonPort.delete, ()))
+        if self.broadside:
+            for side in self.broadside[0]:
+                for cannonPort in side:
+                    if cannonPort:
+                        actions.append((cannonPort.delete, ()))
 
-        with ShipTimings.measure('flush.hull-cabin'):
-            if self.hull:
-                actions.extend(((self.hull[0].unloadModel, ()),
-                                (self.hull[0].disable, ()),
-                                (self.hull[0].delete, ())))
+        if self.hull:
+            actions.extend(((self.hull[0].unloadModel, ()),
+                            (self.hull[0].disable, ()),
+                            (self.hull[0].delete, ())))
 
-            if self.cabin:
-                actions.extend(((self.cabin[0].unloadModel, ()),
-                                (self.cabin[0].disable, ()),
-                                (self.cabin[0].delete, ())))
+        if self.cabin:
+            actions.extend(((self.cabin[0].unloadModel, ()),
+                            (self.cabin[0].disable, ()),
+                            (self.cabin[0].delete, ())))
 
-        with ShipTimings.measure('flush.sails'):
-            for mast in list(self.sails.values()):
-                for sail in list(mast.values()):
-                    self._releaseProp(sail)
-                    actions.append((sail[0].delete, ()))
+        for mast in list(self.sails.values()):
+            for sail in list(mast.values()):
+                self._releaseProp(sail)
+                actions.append((sail[0].delete, ()))
 
-        with ShipTimings.measure('flush.masts'):
-            for mast in list(self.masts.values()):
-                self._releaseProp(mast)
-                actions.append((mast[0].delete, ()))
+        for mast in list(self.masts.values()):
+            self._releaseProp(mast)
+            actions.append((mast[0].delete, ()))
 
-        with ShipTimings.measure('flush.cannons'):
-            for entry in list(self.cannons.values()):
-                cannon = entry[0]
-                actions.append((cannon.delete, ()))
+        for entry in list(self.cannons.values()):
+            cannon = entry[0]
+            actions.append((cannon.delete, ()))
 
-        with ShipTimings.measure('flush.locators'):
-            self.locators.detachNode()
+        self.locators.detachNode()
 
         _queueShipCleanup(actions)
 
@@ -505,7 +480,6 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
             icon.removeNode()
             icon = None
 
-    @ShipTimings.timed
     def generate(self):
         if self.hasCachedData('DistributedShip'):
             cachedData = self.getCachedData('DistributedShip')
@@ -565,7 +539,6 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         DistributedMovingObject.generate(self)
         self.shipSunkEvent = self.uniqueName('shipSunk')
 
-    @ShipTimings.timed
     def announceGenerate(self):
         self.miniLog = None
         self.node().getPhysicsObject().setPosition(self.getPos())
@@ -780,7 +753,6 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
             self.fog.delete()
             self.fog = None
 
-    @ShipTimings.timed
     def disable(self):
         if hasattr(self, 'zoneSilhouette'):
             if self.zoneSilhouette is not None:
@@ -934,7 +906,6 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         self.textEffects = []
         self.speedUpdate.destroy()
 
-    @ShipTimings.timed
     def delete(self):
         if getattr(self, 'nametag', None):
             self.nametag.dispose()
@@ -1073,7 +1044,6 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         self._instantBoard = 1
         self.handleUseKey()
 
-    @ShipTimings.timed
     def setBuildComplete(self):
         self.buildComplete = True
         self.optimizeShip()
@@ -1097,7 +1067,6 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
 
         self.buildCompleteFunctions = []
 
-    @ShipTimings.timed
     def setMainPartsBuilt(self):
         self.mainPartsBuilt = True
         self.performMainBuiltFunctions()
@@ -1120,7 +1089,6 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
 
         self.mainBuiltFunctions = []
 
-    @ShipTimings.timed
     def optimizeShip(self):
         if not self.hull or self.optimized:
             self.notify.warning('ship not in a state for optimizing (may already be optimized)')
@@ -1129,7 +1097,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         # Hull/cabin templates already have flattened colored panels and
         # static geometry. NPC ships do not need to re-flatten all of their
         # live actors to combine those static pieces.
-        if (self.isNpc and config.GetBool('want-ship-static-only-flatten', True) and
+        if (self.isNpc and
                 not config.GetBool('show-ship-lods', False) and
                 self.hull[0].hasPreparedGeometry() and
                 (not self.cabin or self.cabin[0].hasPreparedGeometry())):
@@ -1137,83 +1105,78 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         else:
             self._optimizeFullShipGeom()
 
-        with ShipTimings.measure('optimize.tag-floors', self):
-            for floor in self.modelCollisions.findAllMatches('**/*floors*'):
-                floor.node().setIntoCollideMask(floor.node().getIntoCollideMask() | PiratesGlobals.TargetBitmask)
-                floor.setTag('shipId', str(self.doId))
+        for floor in self.modelCollisions.findAllMatches('**/*floors*'):
+            floor.node().setIntoCollideMask(floor.node().getIntoCollideMask() | PiratesGlobals.TargetBitmask)
+            floor.setTag('shipId', str(self.doId))
 
         self.optimized = True
 
     def _optimizeStaticShipGeom(self):
-        with ShipTimings.measure('optimize.static-flatten-and-bounds', self):
-            for static in (self.highStatic, self.mediumStatic, self.lowStatic):
-                static.flattenStrong()
-            # Preserve the original full-sail bounds preparation without
-            # cutting material state or rebinding every animated ship part.
-            for mast in self.sails.values():
-                for sail, _ in mast.values():
-                    state = sail.sailFSM.state
-                    if state != 'Idle':
-                        sail.setAnimState('Off')
-                        sail.setAnimState('Idle')
-                    sail.sailActor.fixBounds()
-                    sail.sailActor.getBounds()
-                    if state != 'Idle':
-                        sail.setAnimState('Off')
-                        sail.setAnimState(state)
-            self.modelGeom.getBounds()
-
-    def _optimizeFullShipGeom(self):
-        with ShipTimings.measure('optimize.prepare', self):
-            self.hull[0].cutState()
-            sailStates = {}
-            for mast in list(self.sails.values()):
-                for entry in list(mast.values()):
-                    sail = entry[0]
-                    sailStates[entry[0]] = sail.sailFSM.state
+        for static in (self.highStatic, self.mediumStatic, self.lowStatic):
+            static.flattenStrong()
+        # Preserve the original full-sail bounds preparation without
+        # cutting material state or rebinding every animated ship part.
+        for mast in self.sails.values():
+            for sail, _ in mast.values():
+                state = sail.sailFSM.state
+                if state != 'Idle':
                     sail.setAnimState('Off')
                     sail.setAnimState('Idle')
-                    sail.sailActor.fixBounds()
-                    sail.sailActor.getBounds()
-                    sail.cutState()
-
-            if self.cabin:
-                self.cabin[0].cutState()
-
-        with ShipTimings.measure('optimize.flatten-and-bounds', self):
-            self.modelGeom.flattenStrong()
-            self.modelGeom.getBounds()
-
-        with ShipTimings.measure('optimize.restore-parts', self):
-            self.hull[0].pasteState()
-            for entry in list(self.masts.values()):
-                mast = entry[0]
-                if hasattr(mast.prop, 'postFlatten'):
-                    mast.prop.postFlatten()
-                    mast.setupMast()
-
-            for mast in list(self.sails.values()):
-                for entry in list(mast.values()):
-                    sail = entry[0]
-                    if hasattr(sail.sailActor, 'postFlatten'):
-                        sail.sailActor.postFlatten()
-
-                    sail.pasteState()
+                sail.sailActor.fixBounds()
+                sail.sailActor.getBounds()
+                if state != 'Idle':
                     sail.setAnimState('Off')
-                    sail.setAnimState(sailStates[entry[0]])
+                    sail.setAnimState(state)
+        self.modelGeom.getBounds()
 
-            if self.cabin:
-                self.cabin[0].pasteState()
+    def _optimizeFullShipGeom(self):
+        self.hull[0].cutState()
+        sailStates = {}
+        for mast in list(self.sails.values()):
+            for entry in list(mast.values()):
+                sail = entry[0]
+                sailStates[entry[0]] = sail.sailFSM.state
+                sail.setAnimState('Off')
+                sail.setAnimState('Idle')
+                sail.sailActor.fixBounds()
+                sail.sailActor.getBounds()
+                sail.cutState()
 
-            if self.broadside:
-                for side in self.broadside[0]:
-                    for cannon in side:
-                        if cannon:
-                            cannon.prop.postFlatten()
+        if self.cabin:
+            self.cabin[0].cutState()
 
-            for entry in list(self.cannons.values()):
-                if entry[0]:
-                    entry[0].prop.postFlatten()
+        self.modelGeom.flattenStrong()
+        self.modelGeom.getBounds()
+
+        self.hull[0].pasteState()
+        for entry in list(self.masts.values()):
+            mast = entry[0]
+            if hasattr(mast.prop, 'postFlatten'):
+                mast.prop.postFlatten()
+                mast.setupMast()
+
+        for mast in list(self.sails.values()):
+            for entry in list(mast.values()):
+                sail = entry[0]
+                if hasattr(sail.sailActor, 'postFlatten'):
+                    sail.sailActor.postFlatten()
+
+                sail.pasteState()
+                sail.setAnimState('Off')
+                sail.setAnimState(sailStates[entry[0]])
+
+        if self.cabin:
+            self.cabin[0].pasteState()
+
+        if self.broadside:
+            for side in self.broadside[0]:
+                for cannon in side:
+                    if cannon:
+                        cannon.prop.postFlatten()
+
+        for entry in list(self.cannons.values()):
+            if entry[0]:
+                entry[0].prop.postFlatten()
 
 
 
@@ -2258,7 +2221,6 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         self.baseMaxTurn = self.maxTurn
         self.maxTurn *= self.baseSpeedMod
 
-    @ShipTimings.timed
     def loadZoneLevel(self, level):
         if level == 0:
             self.zoneOnDeck = self.cr.addInterest(self.getDoId(), PiratesGlobals.ShipZoneOnDeck, self.uniqueName('onDeck'))
@@ -2296,7 +2258,6 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         self._actorNodeMgr.loadZoneLevel(level)
         messenger.send('zoneLevelChange-%s' % self.getDoId(), [level])
 
-    @ShipTimings.timed
     def unloadZoneLevel(self, level):
         if level == 0:
             if not self.zoneOnDeck:
@@ -2876,7 +2837,6 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
     def getInventoryId(self):
         return self.inventoryId
 
-    @ShipTimings.timed
     def setShipClass(self, val):
         self.shipClass = val
         messenger.send('setShipClass-%s' % self.getDoId(), [self.shipClass])
@@ -3987,7 +3947,6 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
             if self.doId in base.shipLogs:
                 del base.shipLogs[self.doId]
 
-    @ShipTimings.timed
     def loadFlat(self):
         if self.flat:
             return
@@ -4019,20 +3978,15 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         if not fileName or logo is not None:
             key = ShipFlat.makeKey(self.root, self.modelClass, hullPrefix, placement,
                                    masts, team, siegeTeam, logo)
-        with ShipTimings.measure('flat.cache-copy', self):
-            self.flat = cache.copyTo(key, self.root)
+        self.flat = cache.copyTo(key, self.root)
         if self.flat is None:
             cache.noteMiss(self.modelClass)
             self.flat = self.root.attachNewNode('Flat')
-            with ShipTimings.measure('flat.hull', self):
-                ShipFlat.addHull(self.flat, loader.loadModel(hullPrefix), placement)
-            with ShipTimings.measure('flat.masts', self):
-                for _, _, prefix, height, locator in masts:
-                    ShipFlat.addMast(self.flat, loader.loadModel(prefix), locator, height, team, logo)
-            with ShipTimings.measure('flat.flatten', self):
-                self.flat.flattenStrong()
-            with ShipTimings.measure('flat.cache-store', self):
-                cache.store(key, self.flat)
+            ShipFlat.addHull(self.flat, loader.loadModel(hullPrefix), placement)
+            for _, _, prefix, height, locator in masts:
+                ShipFlat.addMast(self.flat, loader.loadModel(prefix), locator, height, team, logo)
+            self.flat.flattenStrong()
+            cache.store(key, self.flat)
 
         if self.lastZoneLevel == 4 or base.showShipFlats:
             self.root.stash()

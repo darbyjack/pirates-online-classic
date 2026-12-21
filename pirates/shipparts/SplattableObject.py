@@ -15,7 +15,7 @@ from pirates.effects.WoodShards import WoodShards
 from pirates.effects.ShipDebris import ShipDebris
 from pirates.effects.CameraShaker import CameraShaker
 from pirates.battle import WeaponGlobals
-from pirates.ship import ShipGlobals, ShipTimings
+from pirates.ship import ShipGlobals
 from pirates.shipparts import HullDNA
 
 def cutGeomTextureStates(geomNode, excludedStages = []):
@@ -39,8 +39,6 @@ def pasteGeomTextureStates(geomNode, attribList):
 # Detached, pristine hull/cabin geometry. The authored model, material recipe
 # and LOD fully determine it; collision tags and damage are never on a template.
 _preparedGeometry = OrderedDict()
-_preparedHits = 0
-_preparedMisses = 0
 MaxPreparedGeometry = 512
 ColorFields = ('hullTextureIndex', 'hullColorIndex', 'hullHilightColorIndex',
                'stripeTextureIndex', 'stripeColorIndex', 'stripeHilightColorIndex',
@@ -60,13 +58,8 @@ def copyHullCollisions(fileName):
 
 
 def clearPreparedGeometry():
-    global _preparedHits, _preparedMisses
-    if _preparedGeometry:
-        ShipTimings.report('hull/cabin cache | %s templates | %s hits / %s misses' %
-                           (len(_preparedGeometry), _preparedHits, _preparedMisses))
     _preparedGeometry.clear()
     _collisionTemplate.cache_clear()
-    _preparedHits = _preparedMisses = 0
 
 
 class SplattableObject(NodePath):
@@ -196,18 +189,14 @@ class SplattableObject(NodePath):
         return geom, static, tightBounds, count
 
     def _getPreparedGeometry(self, filePrefix, lod, cabin, data):
-        global _preparedHits, _preparedMisses
         key = self._geometryKey(filePrefix, lod, cabin, data)
         prepared = _preparedGeometry.get(key)
         if prepared is None:
-            _preparedMisses += 1
-            with ShipTimings.measure('hull-template.build', self):
-                prepared = self._buildPreparedGeometry(data, lod, cabin)
+            prepared = self._buildPreparedGeometry(data, lod, cabin)
             _preparedGeometry[key] = prepared
             if len(_preparedGeometry) > MaxPreparedGeometry:
                 _preparedGeometry.popitem(last=False)
         else:
-            _preparedHits += 1
             _preparedGeometry.move_to_end(key)
         return prepared
 
@@ -222,34 +211,33 @@ class SplattableObject(NodePath):
         _collisionTemplate(filePrefix + '-collisions')
 
     def loadPreparedGeometry(self, filePrefix, lod, cabin=False):
-        with ShipTimings.measure('prepared-geometry', self):
-            result, data = ShipGlobals.getShipGeom('%s-geometry_%s' % (filePrefix, lod))
-            if not result:
-                return False
-            geom, static, tightBounds, count = self._getPreparedGeometry(filePrefix, lod, cabin, data)
-            geom = geom.copyTo(hidden)
-            setattr(self, 'geom_' + lod, geom)
-            if lod == 'Low':
-                if cabin:
-                    geom.findAllMatches('**/+GeomNode').reparentTo(self.ship.lowStatic)
+        result, data = ShipGlobals.getShipGeom('%s-geometry_%s' % (filePrefix, lod))
+        if not result:
+            return False
+        geom, static, tightBounds, count = self._getPreparedGeometry(filePrefix, lod, cabin, data)
+        geom = geom.copyTo(hidden)
+        setattr(self, 'geom_' + lod, geom)
+        if lod == 'Low':
+            if cabin:
+                geom.findAllMatches('**/+GeomNode').reparentTo(self.ship.lowStatic)
+        else:
+            staticGeom = static.copyTo(hidden)
+            staticGeom.getChildren().reparentTo(self.ship.highStatic if lod == 'High' else self.ship.mediumStatic)
+            staticGeom.detachNode()
+            panels = [geom.find('**/panel_%s_%d' % (lod, i)) for i in range(count)]
+            if lod == 'High':
+                self.tightBounds = tuple(Point3(point) for point in tightBounds) if tightBounds else None
+                self.panelsHigh = panels
             else:
-                staticGeom = static.copyTo(hidden)
-                staticGeom.getChildren().reparentTo(self.ship.highStatic if lod == 'High' else self.ship.mediumStatic)
-                staticGeom.detachNode()
-                panels = [geom.find('**/panel_%s_%d' % (lod, i)) for i in range(count)]
-                if lod == 'High':
-                    self.tightBounds = tuple(Point3(point) for point in tightBounds) if tightBounds else None
-                    self.panelsHigh = panels
-                else:
-                    self.panelsMed = panels
-                    for i, panel in enumerate(panels):
-                        # Resolve the copied projection screen, never the
-                        # template's screen, so damage stays per ship.
-                        self.projScreensNodePaths[i] = panel.getParent()
-                        self.projScreens[i] = panel.getParent().node()
-                    self.initDestruction()
-            self._preparedLods.add(lod)
-            return True
+                self.panelsMed = panels
+                for i, panel in enumerate(panels):
+                    # Resolve the copied projection screen, never the
+                    # template's screen, so damage stays per ship.
+                    self.projScreensNodePaths[i] = panel.getParent()
+                    self.projScreens[i] = panel.getParent().node()
+                self.initDestruction()
+        self._preparedLods.add(lod)
+        return True
 
     def hasPreparedGeometry(self):
         return (self._preparedLods == {'High', 'Medium', 'Low'} and

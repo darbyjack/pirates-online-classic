@@ -7211,7 +7211,6 @@ def prepareShipAnimations(anims):
     return {name: getShipAnimBundle(path) for name, path in anims.items()}
 
 
-
 def preprocessCannon(name):
     cannon = Actor.Actor()
     cannon.setLODNode()

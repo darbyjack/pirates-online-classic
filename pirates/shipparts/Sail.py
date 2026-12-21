@@ -11,7 +11,6 @@ from pirates.piratesbase.PiratesGlobals import *
 from pirates.piratesbase import PiratesGlobals
 from pirates.piratesbase import PLocalizer
 from pirates.ship import ShipGlobals
-from pirates.ship import ShipTimings
 from pirates.battle import CannonGlobals
 from pirates.battle import WeaponGlobals
 from pirates.effects.Fire import Fire
@@ -31,20 +30,19 @@ def _getSailCollisionTemplate(fileName):
 @lru_cache(maxsize=32)
 def _getSailModelTemplate(fileName, baseTeam, posIndex):
     """Return detached, faction-filtered model data for Actor to copy."""
-    with ShipTimings.measure('template.build'):
-        template = loader.loadModelCopy(fileName)
-        template.findAllMatches('**/+ModelNode').detach()
-        sailNodePrefix = 'sail_%d' % posIndex
-        if baseTeam == PiratesGlobals.PLAYER_TEAM:
-            template.findAllMatches('**/%s_b_high' % sailNodePrefix).detach()
-            template.findAllMatches('**/%s_c_high' % sailNodePrefix).detach()
-        elif baseTeam == PiratesGlobals.NAVY_TEAM:
-            template.findAllMatches('**/%s_a_high' % sailNodePrefix).detach()
-            template.findAllMatches('**/%s_c_high' % sailNodePrefix).detach()
-        elif baseTeam == PiratesGlobals.TRADING_CO_TEAM:
-            template.findAllMatches('**/%s_a_high' % sailNodePrefix).detach()
-            template.findAllMatches('**/%s_b_high' % sailNodePrefix).detach()
-        return template
+    template = loader.loadModelCopy(fileName)
+    template.findAllMatches('**/+ModelNode').detach()
+    sailNodePrefix = 'sail_%d' % posIndex
+    if baseTeam == PiratesGlobals.PLAYER_TEAM:
+        template.findAllMatches('**/%s_b_high' % sailNodePrefix).detach()
+        template.findAllMatches('**/%s_c_high' % sailNodePrefix).detach()
+    elif baseTeam == PiratesGlobals.NAVY_TEAM:
+        template.findAllMatches('**/%s_a_high' % sailNodePrefix).detach()
+        template.findAllMatches('**/%s_c_high' % sailNodePrefix).detach()
+    elif baseTeam == PiratesGlobals.TRADING_CO_TEAM:
+        template.findAllMatches('**/%s_a_high' % sailNodePrefix).detach()
+        template.findAllMatches('**/%s_b_high' % sailNodePrefix).detach()
+    return template
 
 
 def _loadSailActorModel(actor, fileName, baseTeam, posIndex):
@@ -74,31 +72,29 @@ def _getSailAnimBundle(fileName):
 
 @lru_cache(maxsize=None)
 def _getPreparedSailActor(filePrefix, fileSuffix, baseTeam, posIndex):
-    with ShipTimings.measure('template.prepare-actor'):
-        actor = Actor.Actor()
-        _loadSailActorModel(actor, filePrefix + fileSuffix + '_h', baseTeam, posIndex)
-        if not actor.find('**/+Character'):
-            actor.cleanup()
-            raise IOError('missing sail character %s%s' % (filePrefix, fileSuffix))
-        anims = {name: _getSailAnimBundle(path)
-                 for name, path in _sailAnimations(filePrefix, posIndex).items()}
-        actor.loadAnims(anims)
-        actor.makeSubpart('mast', ['def_mast_base', 'def_mast_0', 'def_mast_1'], [])
-        actor.setSubpartsComplete(True)
-        actor.flattenStrong()
-        geom = actor.find('**/+GeomNode')
-        geom.setTransparency(1)
-        geom.flattenStrong()
-        geom.node().setPreserved(True)
-        # No live animation controls, textures, damage, tags or FSMs on this
-        # detached Actor. copyActor makes a new Character and GeomNode.
-        return actor
+    actor = Actor.Actor()
+    _loadSailActorModel(actor, filePrefix + fileSuffix + '_h', baseTeam, posIndex)
+    if not actor.find('**/+Character'):
+        actor.cleanup()
+        raise IOError('missing sail character %s%s' % (filePrefix, fileSuffix))
+    anims = {name: _getSailAnimBundle(path)
+             for name, path in _sailAnimations(filePrefix, posIndex).items()}
+    actor.loadAnims(anims)
+    actor.makeSubpart('mast', ['def_mast_base', 'def_mast_0', 'def_mast_1'], [])
+    actor.setSubpartsComplete(True)
+    actor.flattenStrong()
+    geom = actor.find('**/+GeomNode')
+    geom.setTransparency(1)
+    geom.flattenStrong()
+    geom.node().setPreserved(True)
+    # No live animation controls, textures, damage, tags or FSMs on this
+    # detached Actor. copyActor makes a new Character and GeomNode.
+    return actor
 
 
 def warmSailTemplate(filePrefix, fileSuffix, baseTeam, posIndex):
     _getPreparedSailActor(filePrefix, fileSuffix, baseTeam, posIndex)
     _getSailCollisionTemplate(filePrefix + 'zero_coll_' + fileSuffix)
-    return True
 
 
 def clearSailTemplates():
@@ -168,7 +164,6 @@ class Sail(NodePath, ShipPart.ShipPart):
             cls.holeCard = loader.loadModel('models/effects/battleEffects')
             cls.logoCard = loader.loadModel('models/textureCards/sailLogo')
     
-    @ShipTimings.timed
     def delete(self):
         if self.cr:
             base.textureFlattenMgr.clearSail(self)
@@ -192,7 +187,6 @@ class Sail(NodePath, ShipPart.ShipPart):
         self.createProp()
         self.doReparent()
     
-    @ShipTimings.timed
     def loadModel(self, dna):
         if config.GetBool('disable-ship-geom', 0):
             return
@@ -259,30 +253,24 @@ class Sail(NodePath, ShipPart.ShipPart):
         filePrefix = self.currPrefix
         self.sailActor = Actor.Actor()
         self.SailAnimDict = _sailAnimations(filePrefix, self.dna.posIndex)
-        with ShipTimings.measure('prepared-actor-copy', self):
-            template = _getPreparedSailActor(filePrefix, fileSuffix, self.dna.baseTeam, self.dna.posIndex)
-            self.sailActor.copyActor(template, 1)
+        template = _getPreparedSailActor(filePrefix, fileSuffix, self.dna.baseTeam, self.dna.posIndex)
+        self.sailActor.copyActor(template, 1)
         self.character = self.sailActor.find('**/+Character')
         self.sailGeom = self.sailActor.find('**/+GeomNode')
         if self.dna.baseTeam == PiratesGlobals.NAVY_TEAM:
-            with ShipTimings.measure('navy-color-setup', self):
-                self.addNavyColors(random.choice(NavySailDict))
+            self.addNavyColors(random.choice(NavySailDict))
         
-        with ShipTimings.measure('damage-animation-collision-setup', self):
-            with ShipTimings.measure('damage-state', self):
-                self.initDestruction()
-            with ShipTimings.measure('fsm-create', self):
-                self.sailFSM = SailFSM(self)
-                self.sailFSM.parentDoId = self.doId
-            if self.currAnim:
-                with ShipTimings.measure('initial-anim-state', self):
-                    self.setAnimState(self.currAnim)
+        self.initDestruction()
+        self.sailFSM = SailFSM(self)
+        self.sailFSM.parentDoId = self.doId
+        if self.currAnim:
+            self.setAnimState(self.currAnim)
 
-            if config.GetBool('enable-sail-colls-in-port', 0):
-                self.enableCollisions()
+        if config.GetBool('enable-sail-colls-in-port', 0):
+            self.enableCollisions()
 
-            self.loaded = True
-            self.sailGeom.setTexture(self.holeLayer, self.blankTex)
+        self.loaded = True
+        self.sailGeom.setTexture(self.holeLayer, self.blankTex)
 
     def setLogo(self, logoIndex):
         if logoIndex != self.logoOverride:
@@ -350,7 +338,6 @@ class Sail(NodePath, ShipPart.ShipPart):
             self.sailActor.removeNode()
             self.sailActor = None
 
-    @ShipTimings.timed
     def loadCollisions(self):
         if config.GetBool('disable-ship-geom', 0):
             return
@@ -370,9 +357,8 @@ class Sail(NodePath, ShipPart.ShipPart):
         filePrefix = self.currPrefix
         # Leave the template detached. Tags, masks and collision parenting
         # belong to the copy made for this sail.
-        with ShipTimings.measure('copy-collisions', self):
-            template = _getSailCollisionTemplate(filePrefix + 'zero_coll_' + fileSuffix)
-            self.collisions = NodePath(template.node().copySubgraph())
+        template = _getSailCollisionTemplate(filePrefix + 'zero_coll_' + fileSuffix)
+        self.collisions = NodePath(template.node().copySubgraph())
         self.collisions.reparentTo(self.propCollisions)
         self.coll = self.collisions.findAllMatches('**/collision*')
         for c in self.coll:

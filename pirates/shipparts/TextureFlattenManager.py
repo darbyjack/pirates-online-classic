@@ -1,5 +1,4 @@
 from direct.task import Task
-from pirates.ship import ShipTimings
 
 class TextureFlattenManager:
     
@@ -32,7 +31,6 @@ class TextureFlattenManager:
         if self.sailObjects.get(objToClear):
             del self.sailObjects[objToClear]
     
-    @ShipTimings.timed
     def flattenTask(self, task):
         for (obj, panelIndex) in self.splattableObjects:
             if panelIndex >= len(obj.panelsMed):

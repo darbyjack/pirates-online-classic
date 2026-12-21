@@ -18,7 +18,6 @@ from pirates.effects.GrapeshotEffect import GrapeshotEffect
 from pirates.effects.MuzzleFlame import MuzzleFlame
 from pirates.effects.MuzzleFlash import MuzzleFlash
 from pirates.ship import ShipGlobals
-from pirates.ship import ShipTimings
 from pirates.ship import ShipBalance
 from pirates.ship.DistributedShip import DistributedShip
 from pirates.shipparts.DistributedShippart import DistributedShippart
@@ -104,7 +103,6 @@ class DistributedShipBroadside(DistributedWeapon, DistributedShippart):
         DistributedWeapon.generate(self)
         DistributedShippart.generate(self)
 
-    @ShipTimings.timed
     def announceGenerate(self):
         self.effectNode = NodePath(ModelNode('broadside-%d-effects' % self.doId))
         self.effectNode.reparentTo(self)

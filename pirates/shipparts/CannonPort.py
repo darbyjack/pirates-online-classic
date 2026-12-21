@@ -4,7 +4,6 @@ from pirates.piratesbase import PiratesGlobals
 from panda3d.core import *
 from direct.actor import Actor
 from pirates.ship import ShipGlobals
-from pirates.ship import ShipTimings
 from pirates.effects.Bonfire import Bonfire
 CannonPortDict = {
     InventoryType.CannonL1: 'models/shipparts/cannon_port',
@@ -78,34 +77,31 @@ class CannonPort(NodePath):
         # created (see _getOpenIval/_getCloseIval)
 
     def delete(self):
-        with ShipTimings.measure('delete.stop-intervals', self):
-            # stop any lazily created intervals before the actor goes away,
-            # and bar play* from resurrecting them on the removed node...
-            self._isEnabled = 0
-            for attr in ('_openIval', '_closeIval', '_fireIval'):
-                ival = getattr(self, attr, None)
-                if ival is not None:
-                    ival.pause()
-                    setattr(self, attr, None)
-
-        with ShipTimings.measure('delete.prop', self):
-            prop = getattr(self, 'prop', None)
-            if prop:
-                prop.cleanup()
-                self.prop = None
-            # The broadside reparents these LODs out of the Actor. Release
-            # their actual ship-owned nodes rather than leaving them behind.
-            for attr in ('geom_High', 'geom_Medium', 'geom_Low'):
-                geom = getattr(self, attr, None)
-                if geom:
-                    geom.removeNode()
+        # stop any lazily created intervals before the actor goes away,
+        # and bar play* from resurrecting them on the removed node...
+        self._isEnabled = 0
+        for attr in ('_openIval', '_closeIval', '_fireIval'):
+            ival = getattr(self, attr, None)
+            if ival is not None:
+                ival.pause()
                 setattr(self, attr, None)
 
-        with ShipTimings.measure('delete.nodes', self):
-            self.removeNode()
-            self.__parent = None
-            if self.collSphereNodePath:
-                self.collSphereNodePath.removeNode()
+        prop = getattr(self, 'prop', None)
+        if prop:
+            prop.cleanup()
+            self.prop = None
+        # The broadside reparents these LODs out of the Actor. Release
+        # their actual ship-owned nodes rather than leaving them behind.
+        for attr in ('geom_High', 'geom_Medium', 'geom_Low'):
+            geom = getattr(self, attr, None)
+            if geom:
+                geom.removeNode()
+            setattr(self, attr, None)
+
+        self.removeNode()
+        self.__parent = None
+        if self.collSphereNodePath:
+            self.collSphereNodePath.removeNode()
 
         self.collSphereNodePath = None
         self.ship = None

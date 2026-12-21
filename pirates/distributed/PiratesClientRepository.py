@@ -22,7 +22,6 @@ from direct.distributed.InterestWatcher import InterestWatcher
 from direct.distributed import DoInterestManager
 from direct.distributed.ClientRepositoryBase import ClientRepositoryBase
 from otp.distributed.OTPClientRepository import OTPClientRepository
-from otp.distributed.MsgTypes import MsgId2Names
 from otp.distributed import PotentialShard
 from otp.distributed.PotentialAvatar import PotentialAvatar
 from otp.distributed import DistributedDistrict
@@ -44,7 +43,6 @@ from pirates.battle import BattleManager
 from pirates.battle import DistributedBattleNPC
 from pirates.battle import CombatAnimations
 from pirates.ship import DistributedShip
-from pirates.ship import ShipTimings
 from pirates.ship.ShipFlat import ShipFlatCache
 from pirates.band import DistributedBandMember
 from pirates.cutscene import Cutscene
@@ -185,17 +183,6 @@ class PiratesClientRepository(OTPClientRepository):
         self.startReaderPollTask()
         self.startHeartbeat()
         self.loginFSM.request('login')
-
-    def readerPollUntilEmpty(self, task):
-        with ShipTimings.measure('network.poll'):
-            return OTPClientRepository.readerPollUntilEmpty(self, task)
-
-    def handleDatagram(self, di):
-        if ShipTimings.isActive():
-            names = MsgId2Names.get(self.getMsgType())
-            with ShipTimings.measure('network.' + (names[0] if names else 'unlisted-message')):
-                return OTPClientRepository.handleDatagram(self, di)
-        return OTPClientRepository.handleDatagram(self, di)
 
     def getOldWorld(self):
         return self.oldWorld
@@ -431,7 +418,6 @@ class PiratesClientRepository(OTPClientRepository):
     @report(types=['deltaStamp', 'module'], prefix='------', dConfigParam='want-teleport-report')
     def enterPlayingGame(self):
         OTPClientRepository.enterPlayingGame(self)
-        ShipTimings.start()
         self.shipFlatCache.startWarmup()
         if __dev__ and config.GetDouble('want-dev-hotkeys', 0):
 
@@ -475,7 +461,6 @@ class PiratesClientRepository(OTPClientRepository):
     def exitPlayingGame(self):
         self.notify.info('exitPlayingGame')
         self.shipFlatCache.clear()
-        ShipTimings.stop()
         self.loadingScreen.destroy()
         ivalMgr.interrupt()
         self.notify.info('sending clientLogout')
@@ -703,13 +688,6 @@ class PiratesClientRepository(OTPClientRepository):
     def handleDelete(self, di):
         doId = di.getUint32()
         self.deleteObject(doId)
-
-    def disableDoId(self, doId, ownerView=False):
-        if ShipTimings.isActive():
-            objects = self.doId2ownerView if ownerView else self.doId2do
-            with ShipTimings.measure('leave-interest', objects.get(doId)):
-                return OTPClientRepository.disableDoId(self, doId, ownerView)
-        return OTPClientRepository.disableDoId(self, doId, ownerView)
 
     def deleteObject(self, doId, ownerView = False):
         if doId in self.doId2do:

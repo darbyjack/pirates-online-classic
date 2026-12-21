@@ -4,7 +4,6 @@ from direct.interval.IntervalGlobal import *
 from pirates.piratesbase.PiratesGlobals import *
 from pirates.piratesbase import PiratesGlobals
 from pirates.piratesbase import PLocalizer
-from pirates.ship import ShipTimings
 
 class DistributedShippart(DistributedNode.DistributedNode):
     notify = directNotify.newCategory('DistributedShippart')
@@ -41,7 +40,6 @@ class DistributedShippart(DistributedNode.DistributedNode):
         self.ship = self.cr.doId2do[self.shipId]
         self.load()
 
-    @ShipTimings.timed
     def disable(self):
         self.unload()
         DistributedNode.DistributedNode.disable(self)
@@ -53,16 +51,13 @@ class DistributedShippart(DistributedNode.DistributedNode):
         self.ship = None
         DistributedNode.DistributedNode.delete(self)
 
-    @ShipTimings.timed
     def load(self):
         self.createProp()
         if not self.prop.loaded:
             self.prop.ship = self.ship
-            with ShipTimings.measure('loadModel', self):
-                self.loadModel()
-            with ShipTimings.measure('attach', self):
-                self.addPropToShip()
-                self.propLoaded()
+            self.loadModel()
+            self.addPropToShip()
+            self.propLoaded()
 
     def propLoaded(self):
         pass

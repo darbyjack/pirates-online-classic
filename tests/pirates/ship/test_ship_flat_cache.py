@@ -37,7 +37,7 @@ def test_load_flat_reuses_geometry_and_keeps_ship_visibility_independent(shipFla
 
     loader = Mock()
     loader.loadModel.side_effect = loadModel
-    namespace = dict(ShipFlat=shipFlat, ShipTimings=shipFlat.ShipTimings,
+    namespace = dict(ShipFlat=shipFlat,
                      loader=loader, PiratesGlobals=shipFlat.PiratesGlobals,
                      base=SimpleNamespace(showShipFlats=False))
     exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), 'exec'), namespace)
@@ -102,9 +102,8 @@ def test_key_includes_hull_layout_and_siege_logo(shipFlat):
     assert key(layout=[(1, 0, 'mainmast', 1, NodePath())]) is None
 
 
-def test_cache_evicts_old_templates_and_rejects_collision_nodes(shipFlat):
+def test_cache_retains_session_templates_and_rejects_collision_nodes(shipFlat):
     cache = shipFlat.ShipFlatCache()
-    cache.MaxTemplates = 2
     root = NodePath('ship')
     flat = root.attachNewNode('Flat')
     cache.store(1, flat)
@@ -113,7 +112,7 @@ def test_cache_evicts_old_templates_and_rejects_collision_nodes(shipFlat):
     copy.setZ(2)
     cache.store(3, flat)
     assert cache.copyTo(1, root).getZ() == 0
-    assert cache.copyTo(2, root) is None
+    assert cache.copyTo(2, root)
     assert cache.copyTo(3, root)
 
     flat.attachNewNode(CollisionNode('collision'))
@@ -214,7 +213,7 @@ def test_cancelled_recipe_retries_and_late_callback_is_ignored(shipFlat):
     cache._warmShips = deque()
     cache._activeRecipe = recipe
     cache._request = Mock()
-    cache._requestStarted = (0, 'cancelled')
+    cache._requestPending = True
     oldToken = cache._requestToken
     cache._cancelStep(retry=True)
     assert list(cache._warmShips) == [recipe]
@@ -241,4 +240,3 @@ def test_flat_key_is_independent_of_mast_generate_order(shipFlat):
     second.setZ(21)
     changed = shipFlat.makeKey(*params, masts, team, None, None)
     assert cache.copyTo(changed, root) is None
-    assert cache._missReasons == {'locator transform differs': 1}

@@ -24,7 +24,6 @@ from pirates.battle import WeaponConstants
 from pirates.battle import WeaponGlobals
 from pirates.battle.WeaponGlobals import *
 from pirates.ship import ShipGlobals
-from pirates.ship import ShipTimings
 from . import CannonGlobals
 import random
 localFireSfxNames = [
@@ -114,14 +113,12 @@ class Cannon(ShipPart.ShipPart, NodePath):
                 filePrefix = CannonDNA.CannonDict.get(InventoryType.CannonL1)
         else:
             filePrefix = CannonDNA.CannonDict.get(InventoryType.CannonL1)
-        with ShipTimings.measure('copy-actor', self):
-            (result, self.prop) = ShipGlobals.getActor(filePrefix)
+        (result, self.prop) = ShipGlobals.getActor(filePrefix)
         self.geom_Low = self.prop.getLOD('low')
         self.geom_Medium = self.prop.getLOD('med')
         self.geom_High = self.prop.getLOD('hi')
         self.controls = {}
-        with ShipTimings.measure('pivots', self):
-            self.setPivots()
+        self.setPivots()
         self.cannonExitPoint = self.pivot.attachNewNode('cannonExitPoint')
         self.cannonExitPoint.setY(4)
         self.island = None
@@ -144,8 +141,7 @@ class Cannon(ShipPart.ShipPart, NodePath):
         self.pivot.reparentTo(self.hNode)
         self.prop.reparentTo(self)
         if 'zero' in self.prop.getAnimNames():
-            with ShipTimings.measure('bind-idle', self):
-                self.prop.loop('zero')
+            self.prop.loop('zero')
         # A recoil interval is only used for the local avatar's firing cannon.
         # Avoid building one for every remote cannon entering interest.
 
@@ -160,7 +156,6 @@ class Cannon(ShipPart.ShipPart, NodePath):
         
         self.deleteCollisions()
 
-    @ShipTimings.timed
     def initializeCollisions(self):
         if config.GetBool('disable-ship-geom', 0):
             return

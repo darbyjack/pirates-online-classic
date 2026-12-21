@@ -1,13 +1,12 @@
-from collections import OrderedDict, deque
+from collections import deque
 import sys
-from time import perf_counter
 
 from panda3d.core import ConfigVariableInt, Filename, GeomNode, ModelNode, ModelRoot, NodePath, PandaNode
 from panda3d.core import TextureStage, Thread, VirtualFileSystem, getModelPath
+from direct.directnotify.DirectNotifyGlobal import directNotify
 
 from pirates.piratesbase import PiratesGlobals
 from pirates.ship import ShipGlobals
-from pirates.ship import ShipTimings
 from pirates.shipparts import CabinDNA, HullDNA, MastDNA, SailDNA
 
 
@@ -117,20 +116,17 @@ def warmSailRecipes():
 
 
 class ShipFlatCache:
-    # Zero retains all authored variants for the session. Nonzero limits are
-    # useful for comparing the experiment with the original bounded cache.
-    MaxTemplates = 0
-    MaxPartModels = 0
-
+    notify = directNotify.newCategory('ShipFlatCache')
     def __init__(self):
-        self._templates = OrderedDict()
+        # Keep authored variants resident for the game session.
+        self._templates = {}
         self._partPoolRefs = {}
         self._partsComplete = False
         self._warmingParts = False
         self._started = False
         self._task = None
         self._request = None
-        self._requestStarted = None
+        self._requestPending = False
         self._steps = None
         self._result = None
         self._warmModelClass = None
@@ -141,44 +137,11 @@ class ShipFlatCache:
         self._warmingSails = False
         self._hullsComplete = False
         self._warmingHulls = False
-        self._hits = self._misses = 0
-        self._missReasons = {}
-        self._warmStarted = None
-        self._warmMemory = None
 
     def copyTo(self, key, parent):
         if key is not None and key in self._templates:
-            self._hits += 1
-            self._templates.move_to_end(key)
             return self._templates[key].copyTo(parent)
-        self._misses += 1
-        if ShipTimings.Enabled.getValue():
-            self._recordMiss(key)
         return None
-
-    def _recordMiss(self, key):
-        if key is not None and (not isinstance(key, tuple) or len(key) != 7):
-            return
-        if key is None:
-            reason = 'missing locator or logo'
-        else:
-            # Ignore placement only for diagnostics, never for actual reuse.
-            sameShip = [candidate for candidate in self._templates
-                        if isinstance(candidate, tuple) and len(candidate) == 7
-                        and candidate[:3] == key[:3] and candidate[4:] == key[4:]]
-            if any(tuple(mast[:4] for mast in candidate[3]) ==
-                   tuple(mast[:4] for mast in key[3]) for candidate in sameShip):
-                reason = 'locator transform differs'
-            elif sameShip:
-                reason = 'mast layout differs'
-            else:
-                reason = 'model/faction/logo not prepared'
-        self._missReasons[reason] = self._missReasons.get(reason, 0) + 1
-        if self._missReasons[reason] <= 3:
-            layout = None if key is None else [(mast[0], mast[1], mast[3]) for mast in key[3]]
-            ShipTimings.report('flat cache miss: %s | model %s team %s siege %s | mast layout %s' %
-                               (reason, None if key is None else key[0],
-                                None if key is None else key[4], None if key is None else key[5], layout))
 
     def store(self, key, flat):
         if key is None or not isVisualOnly(flat):
@@ -187,9 +150,6 @@ class ShipFlatCache:
             flat = flat.copyTo(NodePath('ship-flat-template'))
             flat.detachNode()
         self._templates[key] = flat
-        self._templates.move_to_end(key)
-        if self.MaxTemplates and len(self._templates) > self.MaxTemplates:
-            self._templates.popitem(last=False)
 
     def noteMiss(self, modelClass):
         self._lastMiss = globalClock.getRealTime()
@@ -199,7 +159,6 @@ class ShipFlatCache:
             self._cancelStep(retry=True)
 
     def startWarmup(self):
-        preloadParts = config.GetBool('want-ship-part-preload', True)
         if (self._started or not Thread.isThreadingSupported() or
                 ConfigVariableInt('loader-num-threads', 1).getValue() < 1 or
                 not config.GetBool('support-threads', True) or
@@ -207,39 +166,29 @@ class ShipFlatCache:
             return
 
         self._warmShips = deque(warmShipRecipes())
-        self._warmStarted = perf_counter()
-        self._warmMemory = ShipTimings.processMemoryMB()
         self._started = True
-        self._preloadParts = preloadParts
-        if preloadParts:
-            self._warmingParts = True
-            self._steps = self._warmPartModels()
+        self._warmingParts = True
+        self._steps = self._warmPartModels()
         self._task = taskMgr.add(self._advanceWarmup, 'warm-ship-flats', sort=40)
-        ShipTimings.report('login warmup started (part assets %s) | %s authored flat recipes | RSS %s MB' %
-                           ('on' if preloadParts else 'off', len(self._warmShips), self._warmMemory))
 
     def _advanceWarmup(self, task):
-        if self._request is not None or globalClock.getRealTime() - self._lastMiss < 0.25:
+        if self._requestPending or globalClock.getRealTime() - self._lastMiss < 0.25:
             return task.cont
 
         if self._steps is None:
-            if self._preloadParts and not self._partsComplete:
+            if not self._partsComplete:
                 self._warmModelClass = None
                 self._warmingParts = True
                 self._steps = self._warmPartModels()
-            elif self._preloadParts and not self._sailsComplete:
+            elif not self._sailsComplete:
                 self._warmingSails = True
                 self._steps = self._warmSailTemplates()
-            elif self._preloadParts and not self._hullsComplete and not self._warmShips:
+            elif not self._hullsComplete and not self._warmShips:
                 self._warmingHulls = True
                 self._steps = self._warmHullTemplates()
             else:
                 if not self._warmShips:
                     self._task = None
-                    ShipTimings.report('login warmup complete | %.1f s | %s flat templates | %s part assets | %s flat hits / %s misses' %
-                                       (perf_counter() - self._warmStarted, len(self._templates),
-                                        len(self._partPoolRefs), self._hits, self._misses))
-                    ShipTimings.report('warmup RSS %s -> %s MB' % (self._warmMemory, ShipTimings.processMemoryMB()))
                     return task.done
                 self._activeRecipe = self._warmShips.popleft()
                 shipClass, team, siegeTeam = self._activeRecipe
@@ -247,10 +196,7 @@ class ShipFlatCache:
                 self._steps = self._buildWarmTemplate(shipClass, self._warmModelClass, team, siegeTeam)
 
         try:
-            with ShipTimings.measure('warmup.prepare-part' if self._warmingParts else
-                                     'warmup.prepare-sail' if self._warmingSails else
-                                     'warmup.prepare-hull' if self._warmingHulls else 'warmup.prepare-flat'):
-                work = self._steps.send(self._result)
+            work = self._steps.send(self._result)
         except StopIteration:
             self._steps = None
             if self._warmingParts:
@@ -270,25 +216,19 @@ class ShipFlatCache:
             if isinstance(work, NodePath):
                 # The worker flattens a copy of a detached graph. The main
                 # thread leaves that graph alone while the request is pending.
-                self._requestStarted = perf_counter(), 'flat flatten'
-                with ShipTimings.measure('warmup.submit-flatten'):
-                    self._request = loader.asyncFlattenStrong(work, inPlace=False, callback=lambda result: self._warmReady(token, result))
+                self._requestPending = True
+                self._request = loader.asyncFlattenStrong(work, inPlace=False, callback=lambda result: self._warmReady(token, result))
             elif work is not None:
-                self._requestStarted = perf_counter(), work
-                with ShipTimings.measure('warmup.submit-read'):
-                    self._request = loader.loadModel(work, allowInstance=self._warmingParts,
-                                                     okMissing=True, priority=-10, callback=lambda result: self._warmReady(token, result))
+                self._requestPending = True
+                self._request = loader.loadModel(work, allowInstance=self._warmingParts,
+                                                 okMissing=True, priority=-10, callback=lambda result: self._warmReady(token, result))
         self._result = None
         return task.cont
 
     def _warmReady(self, token, result):
-        if token != self._requestToken or self._requestStarted is None:
+        if token != self._requestToken or not self._requestPending:
             return
-        started, name = self._requestStarted
-        elapsed = (perf_counter() - started) * 1000
-        if elapsed >= 75:
-            ShipTimings.report('async completion %s %.1f ms elapsed' % (name, elapsed))
-        self._requestStarted = None
+        self._requestPending = False
         self._request = None
         self._result = result
 
@@ -309,8 +249,6 @@ class ShipFlatCache:
                      'models/char/rope_high'):
             if path in seen:
                 continue
-            if self.MaxPartModels and len(seen) >= self.MaxPartModels:
-                return
             seen.add(path)
             model = yield path
             if model and isinstance(model.node(), ModelRoot):
@@ -331,8 +269,6 @@ class ShipFlatCache:
                     path = directory + '/' + name
                     if path in seen:
                         continue
-                    if self.MaxPartModels and len(seen) >= self.MaxPartModels:
-                        return
                     seen.add(path)
                     model = yield path
                     if model and isinstance(model.node(), ModelRoot):
@@ -350,23 +286,18 @@ class ShipFlatCache:
             try:
                 Mast._copyMastCollisions(prefix).removeNode()
             except IOError as err:
-                ShipTimings.report('mast collision warmup skipped %s: %s' % (prefix, err))
+                self.notify.warning('mast collision warmup skipped %s: %s' % (prefix, err))
         yield
         try:
             Cannon._copyCannonCollisions().removeNode()
         except IOError as err:
-            ShipTimings.report('cannon collision warmup skipped: %s' % err)
-        count = 0
+            self.notify.warning('cannon collision warmup skipped: %s' % err)
         for prefix, suffix, team, posIndex in warmSailRecipes():
             yield
             try:
-                if Sail.warmSailTemplate(prefix, suffix, team, posIndex):
-                    count += 1
+                Sail.warmSailTemplate(prefix, suffix, team, posIndex)
             except (IOError, AssertionError) as err:
-                ShipTimings.report('sail warmup skipped %s%s: %s' % (prefix, suffix, err))
-        ShipTimings.report('sail warmup complete | %s recipes | %s actors | %s collisions' %
-                           (count, Sail._getPreparedSailActor.cache_info().currsize,
-                            Sail._getSailCollisionTemplate.cache_info().currsize))
+                self.notify.warning('sail warmup skipped %s%s: %s' % (prefix, suffix, err))
 
     def _warmHullTemplates(self):
         from pirates.shipparts import SplattableObject
@@ -391,10 +322,7 @@ class ShipFlatCache:
                 try:
                     yield from helper.warmGeometry(prefix, cabin)
                 except (IOError, AssertionError) as err:
-                    ShipTimings.report('hull/cabin warmup skipped %s: %s' % (prefix, err))
-        ShipTimings.report('hull/cabin warmup complete | %s templates | %s collisions' %
-                           (len(SplattableObject._preparedGeometry),
-                            SplattableObject._collisionTemplate.cache_info().currsize))
+                    self.notify.warning('hull/cabin warmup skipped %s: %s' % (prefix, err))
 
     def _buildWarmTemplate(self, shipClass, modelClass, team, siegeTeam=None):
         hullPrefix = HullDNA.HullFlatDict.get(modelClass)
@@ -407,7 +335,6 @@ class ShipFlatCache:
 
         locators = yield locatorPrefix + '-locators'
         if not locators:
-            ShipTimings.report('flat warmup skipped ship %s: no locators' % shipClass)
             return
         flat = NodePath('Flat')
         locators.reparentTo(flat)
@@ -420,7 +347,7 @@ class ShipFlatCache:
             try:
                 Sail.setupTextures()
             except IOError as err:
-                ShipTimings.report('siege flat warmup skipped: %s' % err)
+                self.notify.warning('siege flat warmup skipped: %s' % err)
                 return
             if not Sail.logoCard:
                 return
@@ -464,7 +391,7 @@ class ShipFlatCache:
             self._request = None
         self._steps = None
         self._result = None
-        self._requestStarted = None
+        self._requestPending = False
         self._warmingParts = False
         self._warmingSails = False
         self._warmingHulls = False
@@ -488,14 +415,7 @@ class ShipFlatCache:
         # client-only module just to clear an unused cache.
         sailModule = sys.modules.get('pirates.shipparts.Sail')
         if sailModule is not None:
-            if self._started:
-                info = sailModule._getPreparedSailActor.cache_info()
-                ShipTimings.report('session ship cache | %s flat hits / %s misses | %s sail actor hits / %s misses | RSS %s MB' %
-                                   (self._hits, self._misses, info.hits, info.misses, ShipTimings.processMemoryMB()))
             sailModule.clearSailTemplates()
-        if self._missReasons:
-            ShipTimings.report('flat cache miss reasons: %s' % self._missReasons)
-        self._missReasons.clear()
         hullModule = sys.modules.get('pirates.shipparts.SplattableObject')
         if hullModule is not None:
             hullModule.clearPreparedGeometry()
@@ -504,4 +424,3 @@ class ShipFlatCache:
         self._hullsComplete = False
         self._warmingSails = False
         self._started = False
-        self._hits = self._misses = 0
