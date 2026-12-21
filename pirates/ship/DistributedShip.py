@@ -462,14 +462,10 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
         self.oldRightTarget = None
         self.oldLeftTarget = None
         self.localAvatarBoardingPosHpr = None
-        if not self.fullsailSfx:
-            self.fullsailSfx = loader.loadSfx('audio/sfx_ship_sails-unfurl.mp3')
-
-        if not self.rammingSfx:
-            self.rammingSfx = loader.loadSfx('audio/sfx_ship_ramming.mp3')
-
-        if not self.sinkingSfx:
-            self.sinkingSfx = loader.loadSfx('audio/sfx_ship_sinking.mp3')
+        # Allocate positional sounds only for ships which use the effect.
+        self.fullsailSfx = None
+        self.rammingSfx = None
+        self.sinkingSfx = None
 
         self.bandId = (0, 0)
         self.guildId = 0
@@ -3189,6 +3185,8 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
                     else:
                         self.startAutoSailing()
 
+            if self.fullsailSfx is None:
+                self.fullsailSfx = loader.loadSfx('audio/sfx_ship_sails-unfurl.mp3')
             if self.fullsailSfx:
                 base.playSfx(self.fullsailSfx, node = self, cutoff = 2000)
 
@@ -3225,6 +3223,8 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
                     else:
                         self.startAutoSailing()
 
+            if self.rammingSfx is None:
+                self.rammingSfx = loader.loadSfx('audio/sfx_ship_ramming.mp3')
             if self.rammingSfx:
                 base.playSfx(self.rammingSfx, node = self, cutoff = 2000)
 
@@ -3968,6 +3968,7 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
             locator = ShipFlat.findMastLocator(self.locators, mastType, posIndex)
             masts.append((mastType, posIndex, mast.getFlatPrefix(mastType),
                           len(mast.mastsState), locator))
+        masts.sort(key=lambda mast: mast[1])
 
         team = self.getBaseTeam()
         siegeTeam = None
@@ -4268,6 +4269,8 @@ class DistributedShip(DistributedMovingObject, DistributedCharterableObject, Zon
 
         self.removeWake()
         soundTrack = Sequence()
+        if self.sinkingSfx is None:
+            self.sinkingSfx = loader.loadSfx('audio/sfx_ship_sinking.mp3')
         if self.sinkingSfx:
             soundTrack = Sequence(Func(base.playSfx, self.sinkingSfx, node = self, cutoff = 1000))
 

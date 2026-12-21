@@ -146,7 +146,8 @@ class Cannon(ShipPart.ShipPart, NodePath):
         if 'zero' in self.prop.getAnimNames():
             with ShipTimings.measure('bind-idle', self):
                 self.prop.loop('zero')
-        self.recoilIval = self.pivot.scaleInterval(0.4, Vec3(1, 1, 1), startScale = Vec3(1, 0.7, 1), blendType = 'easeOut')
+        # A recoil interval is only used for the local avatar's firing cannon.
+        # Avoid building one for every remote cannon entering interest.
 
     def unloadModel(self):
         if self.recoilIval:
@@ -206,9 +207,10 @@ class Cannon(ShipPart.ShipPart, NodePath):
                     muzzleFlameEffect.particleDummy.setHpr(effectParent, effectH, effectP, 0)
                     muzzleFlameEffect.setPos(relativeNode.getPos(effectParent))
                     muzzleFlameEffect.play()
-            if self.recoilIval:
-                self.recoilIval.pause()
-                self.recoilIval.start()
+            if self.recoilIval is None:
+                self.recoilIval = self.pivot.scaleInterval(0.4, Vec3(1, 1, 1), startScale = Vec3(1, 0.7, 1), blendType = 'easeOut')
+            self.recoilIval.pause()
+            self.recoilIval.start()
         else:
             if base.options.getSpecialEffectsSetting() >= base.options.SpecialEffectsMedium:
                 cannonSmokeEffect = CannonBlastSmoke.getEffect()

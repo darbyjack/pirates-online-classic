@@ -122,6 +122,19 @@ class LazyCannonPortIntervalTests(unittest.TestCase):
         fresh._CannonPort__parent = None
         fresh.delete()
 
+    def test_delete_cleans_actor_and_external_lod_nodes(self):
+        port, prop = self.makePort()
+        detail = NodePath('ship-detail')
+        port.geom_High = detail.attachNewNode('high')
+        port.geom_Medium = detail.attachNewNode('medium')
+        port.delete()
+        prop.cleanup.assert_called_once_with()
+        prop.removeNode.assert_not_called()
+        self.assertEqual(detail.getNumChildren(), 0)
+        self.assertIsNone(port.prop)
+        self.assertIsNone(port.geom_High)
+
+
     def test_delete_without_loaded_model(self):
         # with disable-ship-geom the port never got a prop or intervals;
         # deleting it must still be safe...

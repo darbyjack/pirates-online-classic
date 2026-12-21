@@ -1,6 +1,7 @@
 from direct.showbase.PythonUtil import quickProfile
 from pirates.shipparts import DistributedShippart
 from pirates.shipparts import CannonDNA
+from pirates.ship import ShipTimings
 from direct.task import Task
 from panda3d.core import *
 from . import DistributedPCCannon
@@ -9,17 +10,20 @@ from . import Cannon
 
 class DistributedShipCannon(DistributedPCCannon.DistributedPCCannon, DistributedShippart.DistributedShippart):
     
+    @ShipTimings.timed
     def __init__(self, cr):
         DistributedPCCannon.DistributedPCCannon.__init__(self, cr)
         DistributedShippart.DistributedShippart.__init__(self, cr)
         self.ship = None
         self.pendingPlaceCannon = None
 
+    @ShipTimings.timed
     def generate(self):
         self.setDefaultDNA()
         DistributedPCCannon.DistributedPCCannon.generate(self)
         DistributedShippart.DistributedShippart.generate(self)
 
+    @ShipTimings.timed
     def announceGenerate(self):
         DistributedWeapon.DistributedWeapon.announceGenerate(self)
         DistributedShippart.DistributedShippart.announceGenerate(self)
@@ -45,6 +49,7 @@ class DistributedShipCannon(DistributedPCCannon.DistributedPCCannon, Distributed
         DistributedPCCannon.DistributedPCCannon.delete(self)
         DistributedShippart.DistributedShippart.delete(self)
 
+    @ShipTimings.timed
     def createProp(self):
         cannon = self.ship.cannons.get(self.cannonIndex, 0)
         if cannon:
@@ -58,6 +63,7 @@ class DistributedShipCannon(DistributedPCCannon.DistributedPCCannon, Distributed
             self.prop,
             self]
 
+    @ShipTimings.timed
     def loadModel(self):
         self.prop.cannonPost = self.ship.locators.find('**/cannon_%s;+s' % self.cannonIndex)
         self.prop.shipId = self.shipId

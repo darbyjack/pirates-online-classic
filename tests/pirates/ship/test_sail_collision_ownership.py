@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from panda3d.core import BamFile, Filename, NodePath, RenderState
 from direct.actor.Actor import Actor
@@ -94,6 +94,26 @@ class SailCollisionOwnershipTests(_TaskPatchedTestCase):
         first.unloadCollisions()
         self.assertEqual(second.collisions.getParent(), second.propCollisions)
         self.assertFalse(second.collisions.isEmpty())
+
+
+    def test_tied_sail_does_not_create_then_discard_collisions(self):
+        sail = self.makeSail(101)
+        sail.clearTargetableCollisions()
+        del sail.addTargetableCollision
+        sail.sailFSM = SimpleNamespace(state='TiedUp')
+        with patch.object(sailModule, 'config', SimpleNamespace(GetBool=lambda *a: False), create=True):
+            sail.loadCollisions()
+            sailModule.loader.loadModelCopy.assert_not_called()
+            self.assertIsNone(sail.collisions)
+            sail.sailFSM.state = 'Idle'
+            sail.loadCollisions()
+            self.assertTrue(sail.getTargetableCollisions())
+            count = len(sail.getTargetableCollisions())
+            sail.unloadCollisions()
+            self.assertFalse(sail.getTargetableCollisions())
+            sail.loadCollisions()
+            self.assertEqual(len(sail.getTargetableCollisions()), count)
+            sailModule.loader.loadModelCopy.assert_called_once()
 
 
     def test_prepared_sail_copies_own_animation_and_damage_state(self):

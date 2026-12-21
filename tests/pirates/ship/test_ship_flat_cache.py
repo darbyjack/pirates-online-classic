@@ -220,3 +220,25 @@ def test_cancelled_recipe_retries_and_late_callback_is_ignored(shipFlat):
     assert list(cache._warmShips) == [recipe]
     cache._warmReady(oldToken, NodePath('stale'))
     assert cache._result is None
+
+
+def test_flat_key_is_independent_of_mast_generate_order(shipFlat):
+    root = NodePath('root')
+    first = root.attachNewNode('fore')
+    second = root.attachNewNode('main')
+    first.setX(10)
+    second.setZ(20)
+    masts = [(10, 3, 'fore', 1, first), (2, 0, 'main', 2, second)]
+    params = (root, 1, 'hull', shipFlat.hullTransform(1))
+    team = shipFlat.PiratesGlobals.NAVY_TEAM
+    key = shipFlat.makeKey(*params, masts, team, None, None)
+    reverse = shipFlat.makeKey(*params, list(reversed(masts)), team, None, None)
+    assert reverse == key
+
+    cache = shipFlat.ShipFlatCache()
+    cache.store(key, NodePath('Flat'))
+    assert cache.copyTo(reverse, root)
+    second.setZ(21)
+    changed = shipFlat.makeKey(*params, masts, team, None, None)
+    assert cache.copyTo(changed, root) is None
+    assert cache._missReasons == {'locator transform differs': 1}

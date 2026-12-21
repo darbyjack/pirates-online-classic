@@ -91,8 +91,15 @@ class CannonPort(NodePath):
         with ShipTimings.measure('delete.prop', self):
             prop = getattr(self, 'prop', None)
             if prop:
-                prop.clearPythonData()
-                prop.removeNode()
+                prop.cleanup()
+                self.prop = None
+            # The broadside reparents these LODs out of the Actor. Release
+            # their actual ship-owned nodes rather than leaving them behind.
+            for attr in ('geom_High', 'geom_Medium', 'geom_Low'):
+                geom = getattr(self, attr, None)
+                if geom:
+                    geom.removeNode()
+                setattr(self, attr, None)
 
         with ShipTimings.measure('delete.nodes', self):
             self.removeNode()

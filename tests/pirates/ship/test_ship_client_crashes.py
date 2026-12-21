@@ -329,3 +329,44 @@ class SailModelTemplateTests(unittest.TestCase):
         self.assertTrue(player.find('**/sail_0_b_high').isEmpty())
         self.assertFalse(navy.find('**/sail_0_b_high').isEmpty())
         self.assertTrue(navy.find('**/sail_0_a_high').isEmpty())
+
+
+
+class SailAudioTests(unittest.TestCase):
+
+    def test_fsm_does_not_load_sound_on_generation(self):
+        with patch.object(builtins.loader, 'loadSfx', create=True) as loadSfx:
+            fsm = sailModule.SailFSM(Mock())
+            self.assertIsNone(fsm.sailFoldSfx)
+            self.assertIsNone(fsm.sailUnfoldSfx)
+            loadSfx.assert_not_called()
+            fsm.cleanup()
+
+
+    def test_duplicate_initial_stable_sail_state_is_not_reentered(self):
+        for state, current, expected in (('Idle', 'Idle', False),
+                                         ('TiedUp', 'TiedUp', False),
+                                         ('Rolldown', 'Idle', True)):
+            with self.subTest(state=state):
+                part = DistributedSail.__new__(DistributedSail)
+                part.animState = state
+                part.dna = None
+                part.prop = Mock(currAnim=state, sailFSM=SimpleNamespace(state=current))
+                part.setAnimState = Mock()
+                part.loadModel()
+                part.prop.loadCollisions.assert_called_once_with()
+                self.assertEqual(part.setAnimState.called, expected)
+
+    def test_fold_unfold_sounds_are_loaded_once_when_used(self):
+        sail = Mock()
+        fsm = sailModule.SailFSM(sail)
+        with patch.object(builtins.loader, 'loadSfx', return_value=Mock()) as loadSfx, \
+                patch.object(sailModule, 'ActorInterval'), patch.object(sailModule, 'Sequence'), \
+                patch.object(sailModule, 'Func'), \
+                patch.object(sailModule, 'config', SimpleNamespace(GetBool=lambda *a: False), create=True):
+            fsm.enterRollup()
+            fsm.enterRollup()
+            fsm.enterRolldown()
+            fsm.enterRolldown()
+            self.assertEqual([call.args[0] for call in loadSfx.call_args_list],
+                             ['audio/sfx_ship_sails-furl.mp3', 'audio/sfx_ship_sails-unfurl.mp3'])

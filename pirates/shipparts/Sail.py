@@ -156,8 +156,7 @@ class Sail(NodePath, ShipPart.ShipPart):
         self.holeLocations = []
         self.sailTexture = None
         self.logoTexture = None
-        if not self.sailTearSfx:
-            self.sailTearSfx = (loader.loadSfx('audio/x_impact_sail.mp3'),)
+        self.sailTearSfx = None
         
         if not self.logoCard:
             Sail.setupTextures()
@@ -174,10 +173,7 @@ class Sail(NodePath, ShipPart.ShipPart):
         if self.cr:
             base.textureFlattenMgr.clearSail(self)
         
-        for i in self.sailTearSfx:
-            i = None
-        
-        del self.sailTearSfx
+        self.sailTearSfx = None
         if hasattr(self, 'sailFSM'):
             if self.sailFSM:
                 self.sailFSM.cleanup()
@@ -273,11 +269,14 @@ class Sail(NodePath, ShipPart.ShipPart):
                 self.addNavyColors(random.choice(NavySailDict))
         
         with ShipTimings.measure('damage-animation-collision-setup', self):
-            self.initDestruction()
-            self.sailFSM = SailFSM(self)
-            self.sailFSM.parentDoId = self.doId
+            with ShipTimings.measure('damage-state', self):
+                self.initDestruction()
+            with ShipTimings.measure('fsm-create', self):
+                self.sailFSM = SailFSM(self)
+                self.sailFSM.parentDoId = self.doId
             if self.currAnim:
-                self.setAnimState(self.currAnim)
+                with ShipTimings.measure('initial-anim-state', self):
+                    self.setAnimState(self.currAnim)
 
             if config.GetBool('enable-sail-colls-in-port', 0):
                 self.enableCollisions()
@@ -359,6 +358,11 @@ class Sail(NodePath, ShipPart.ShipPart):
             return
         if self.isEmpty() or not self.prop:
             return
+        if not config.GetBool('enable-sail-colls-in-port', 0) and self.sailFSM:
+            if self.sailFSM.state in ('TiedUp', 'Falling', 'Dead', 'Rolldown', 'Rollup'):
+                # These states would immediately discard the new colliders.
+                # Exit/enter transitions enable them when appropriate.
+                return
         if self.dna.sailType == ShipGlobals.FLAG:
             fileSuffix = 'flag'
         else:
@@ -380,15 +384,13 @@ class Sail(NodePath, ShipPart.ShipPart):
             self.addTargetableCollision(c)
 
         self.setTargetBitmask(1)
-        if not config.GetBool('enable-sail-colls-in-port', 0):
-            if self.sailFSM:
-                if self.sailFSM.state == 'TiedUp' or self.sailFSM.state == 'Falling' or self.sailFSM.state == 'Dead' or self.sailFSM.state == 'Rolldown' or self.sailFSM.state == 'Rollup':
-                    self.disableCollisions()
     
     def unloadCollisions(self):
         if self.collisions:
             self.collisions.removeNode()
             self.collisions = None
+            self.coll = None
+        self.clearTargetableCollisions()
 
     def getPrefix(self, mastType):
         filePrefix = MastDNA.MastDict.get(mastType)
@@ -521,6 +523,8 @@ class Sail(NodePath, ShipPart.ShipPart):
                 self.projNode.setProjector(holeLocation)
                 self.projNode.setTexcoordName('sailHole-%s-%s' % (self.dna.posIndex, holeCount))
                 self.projNode.recompute()
+                if self.sailTearSfx is None:
+                    self.sailTearSfx = (loader.loadSfx('audio/x_impact_sail.mp3'),)
                 sfx = random.choice(self.sailTearSfx)
                 base.playSfx(sfx, node = self.sailGeom, cutoff = 2000)
                 del t
@@ -692,11 +696,10 @@ class SailFSM(FSM.FSM):
         self.sailIval = None
         self.oldBound = None
         self.billowAmount = 0
-        if not self.sailUnfoldSfx:
-            self.sailUnfoldSfx = loader.loadSfx('audio/sfx_ship_sails-unfurl.mp3')
-        
-        if not self.sailFoldSfx:
-            self.sailFoldSfx = loader.loadSfx('audio/sfx_ship_sails-furl.mp3')
+        # Most sails enter Idle or TiedUp when they generate. Only create
+        # a positional sound instance if this sail actually folds/unfolds.
+        self.sailUnfoldSfx = None
+        self.sailFoldSfx = None
 
     def cleanup(self):
         FSM.FSM.cleanup(self)
@@ -758,6 +761,8 @@ class SailFSM(FSM.FSM):
             self.sailIval.pause()
             self.sailIval = None
 
+        if self.sailFoldSfx is None:
+            self.sailFoldSfx = loader.loadSfx('audio/sfx_ship_sails-furl.mp3')
         self.sailIval = ActorInterval(self.sail.sailActor, 'Rolldown', playRate = 2.0, startFrame = 80, endFrame = 0)
         self.ival = Sequence(Func(base.playSfx, self.sailFoldSfx, node = self.sail.sailGeom, cutoff = 1000), self.sailIval, Func(self.demand, 'TiedUp'))
         self.ival.start()
@@ -791,6 +796,8 @@ class SailFSM(FSM.FSM):
             self.sailIval.pause()
             self.sailIval = None
 
+        if self.sailUnfoldSfx is None:
+            self.sailUnfoldSfx = loader.loadSfx('audio/sfx_ship_sails-unfurl.mp3')
         self.sailIval = ActorInterval(self.sail.sailActor, 'Rolldown', playRate = 1.5, startFrame = 0, endFrame = 80)
         self.ival = Sequence(Func(base.playSfx, self.sailUnfoldSfx, node = self.sail.sailGeom, cutoff = 1000), self.sailIval, Func(self.demand, 'Idle'))
         self.ival.start()

@@ -37,10 +37,11 @@ def makeKey(root, modelClass, hullPrefix, hullPlacement, masts, team, siegeTeam,
                              for mastType, posIndex, prefix, height, locator in masts):
         return None
 
-    # Use the actual locator transforms relative to the ship root. The authored
-    # model alone does not describe the placement on a previously built ship.
+    # The AI can replay mast generates in a different order from their
+    # authored slots. Canonicalize by slot while preserving actual placement.
     mastLayout = tuple((mastType, posIndex, prefix, height, locator.getTransform(root))
-                       for mastType, posIndex, prefix, height, locator in masts)
+                       for mastType, posIndex, prefix, height, locator in
+                       sorted(masts, key=lambda mast: mast[1]))
     return (modelClass, hullPrefix, hullPlacement, mastLayout, team, siegeTeam, logo)
 
 
@@ -139,6 +140,7 @@ class ShipFlatCache:
         self._sailsComplete = False
         self._warmingSails = False
         self._hits = self._misses = 0
+        self._missReasons = {}
         self._warmStarted = None
         self._warmMemory = None
 
@@ -148,7 +150,33 @@ class ShipFlatCache:
             self._templates.move_to_end(key)
             return self._templates[key].copyTo(parent)
         self._misses += 1
+        if ShipTimings.Enabled.getValue():
+            self._recordMiss(key)
         return None
+
+    def _recordMiss(self, key):
+        if key is not None and (not isinstance(key, tuple) or len(key) != 7):
+            return
+        if key is None:
+            reason = 'missing locator or logo'
+        else:
+            # Ignore placement only for diagnostics, never for actual reuse.
+            sameShip = [candidate for candidate in self._templates
+                        if isinstance(candidate, tuple) and len(candidate) == 7
+                        and candidate[:3] == key[:3] and candidate[4:] == key[4:]]
+            if any(tuple(mast[:4] for mast in candidate[3]) ==
+                   tuple(mast[:4] for mast in key[3]) for candidate in sameShip):
+                reason = 'locator transform differs'
+            elif sameShip:
+                reason = 'mast layout differs'
+            else:
+                reason = 'model/faction/logo not prepared'
+        self._missReasons[reason] = self._missReasons.get(reason, 0) + 1
+        if self._missReasons[reason] <= 3:
+            layout = None if key is None else [(mast[0], mast[1], mast[3]) for mast in key[3]]
+            ShipTimings.report('flat cache miss: %s | model %s team %s siege %s | mast layout %s' %
+                               (reason, None if key is None else key[0],
+                                None if key is None else key[4], None if key is None else key[5], layout))
 
     def store(self, key, flat):
         if key is None or not isVisualOnly(flat):
@@ -427,6 +455,9 @@ class ShipFlatCache:
                 ShipTimings.report('session ship cache | %s flat hits / %s misses | %s sail actor hits / %s misses | RSS %s MB' %
                                    (self._hits, self._misses, info.hits, info.misses, ShipTimings.processMemoryMB()))
             sailModule.clearSailTemplates()
+        if self._missReasons:
+            ShipTimings.report('flat cache miss reasons: %s' % self._missReasons)
+        self._missReasons.clear()
         self._partsComplete = False
         self._sailsComplete = False
         self._warmingSails = False
