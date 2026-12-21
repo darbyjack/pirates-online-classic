@@ -59,7 +59,7 @@ pip install -r requirements-build.txt
 runners (Windows Server 2022 with Visual Studio's clang-cl, macOS 15 on Apple Silicon, Ubuntu 22.04 for an old
 enough glibc), each with Python 3.12 and `requirements-build.txt`.
 
-- **Pull requests** run workflow lint and the full headless test suite with a
+- **Pull requests** run the full headless test suite with a
   sparse resources checkout. No release client compilation or publishing runs.
 - **Pushing to `master`** runs those checks and then builds all three clients,
   attaching the archives as workflow artifacts. New pushes cancel outdated
