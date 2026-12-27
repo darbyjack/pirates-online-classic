@@ -487,6 +487,8 @@ class ShipManagerAI:
 
     def _spawnNodeShip(self, spawnNode):
         existingShips = set(self.npcShips)
+        doId2do = getattr(self.air, 'doId2do', {})
+        existingDoIds = set(doId2do)
         try:
             ship = self._spawnEnemyShip(spawnNode['shipClass'], isFlagship=spawnNode['flagship'],
                 pos=spawnNode['route'][0], patrolRoute=spawnNode['route'])
@@ -496,9 +498,14 @@ class ShipManagerAI:
                     str(spawnNode['shipClass'])), e, traceback.format_exc()))
 
             # A generated NPCShipAI is tracked before its full ship setup finishes. Keep
-            # partially generated ships mapped to this node until deletion completes, so
-            # later upkeep passes cannot create a duplicate while rollback is in flight.
-            for partialShip in self.npcShips - existingShips:
+            # partially generated ships mapped to this node until deletion completes.
+            # The repository registers the object before NPCShipAI.generate adds it to
+            # npcShips, so include new ship objects found in doId2do as well.
+            partialShips = self.npcShips - existingShips
+            partialShips.update(ship for doId, ship in doId2do.items()
+                if doId not in existingDoIds and isinstance(ship, NPCShipAI) and
+                ship.shipClass == spawnNode['shipClass'])
+            for partialShip in partialShips:
                 self.spawnNodeShips[spawnNode['uid']] = partialShip
                 try:
                     partialShip.requestDelete()

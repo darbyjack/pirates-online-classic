@@ -1795,6 +1795,7 @@ class ShipSpawnNodeTests(unittest.TestCase):
         shipManager.air.doId2do = {}
         partialShip = makeShip(cls=NPCShipAI, doId=9001, air=shipManager.air, npcShip=1,
             shipClass=ShipGlobals.NAVY_KINGFISHER)
+        shipManager.air.doId2do.pop(partialShip.doId)
         deleted = [False]
         partialShip.isEmpty = lambda: deleted[0]
         partialShip.isDeleted = lambda: deleted[0]
@@ -1804,22 +1805,26 @@ class ShipSpawnNodeTests(unittest.TestCase):
             cleanupAttempts[0] += 1
             if cleanupAttempts[0] == 1:
                 raise RuntimeError('injected delete request failure')
-            deleted[0] = True
-            shipManager.removeFlagship(partialShip)
 
         partialShip.requestDelete = Mock(side_effect=deletePartialShip)
         spawned = []
 
         def spawnEnemyShip(shipClass, isFlagship=False, pos=None, patrolRoute=None):
-            if shipClass == ShipGlobals.NAVY_KINGFISHER and not spawned:
-                shipManager.addShip(partialShip)
-                raise RuntimeError('injected Kingfisher generation failure')
+            if shipClass == ShipGlobals.NAVY_KINGFISHER:
+                kingfisherAttempts[0] += 1
+                if kingfisherAttempts[0] == 1:
+                    raise RuntimeError('injected failure before repository registration')
+                if kingfisherAttempts[0] == 2:
+                    # generateWithRequiredAndId inserts into doId2do before NPCShipAI.generate.
+                    shipManager.air.doId2do[partialShip.doId] = partialShip
+                    raise RuntimeError('injected failure after repository registration')
 
             ship = SimpleNamespace(shipClass=shipClass, isFlagship=isFlagship, pos=pos,
                 route=patrolRoute, isEmpty=lambda: False, isDeleted=lambda: False)
             spawned.append(ship)
             return ship
 
+        kingfisherAttempts = [0]
         shipManager._spawnEnemyShip = spawnEnemyShip
         task = SimpleNamespace(again='again')
         with patch.object(shipManagerModule.random, 'random', return_value=0.5), \
@@ -1828,12 +1833,12 @@ class ShipSpawnNodeTests(unittest.TestCase):
 
         self.assertEqual(result, 'again')
         self.assertEqual(task.delayTime, 135.0)
-        partialShip.requestDelete.assert_called_once_with()
-        self.assertIn(partialShip, shipManager.npcShips)
+        partialShip.requestDelete.assert_not_called()
+        self.assertNotIn(partialShip.doId, shipManager.air.doId2do)
         self.assertIn(ShipGlobals.EITC_BARRACUDA,
             [ship.shipClass for ship in spawned])
         kingfisherNode = '1185235968.0dxschafe0'
-        self.assertIs(shipManager.spawnNodeShips[kingfisherNode], partialShip)
+        self.assertNotIn(kingfisherNode, shipManager.spawnNodeShips)
         barracudaNode = '1185236224.0dxschafe3'
         barracuda = shipManager.spawnNodeShips[barracudaNode]
         self.assertEqual(barracuda.shipClass, ShipGlobals.EITC_BARRACUDA)
@@ -1841,25 +1846,87 @@ class ShipSpawnNodeTests(unittest.TestCase):
         self.assertEqual(tuple(round(pos, 3) for pos in barracuda.route[0]),
             (-20880.082, 16510.27))
         self.assertTrue(any(kingfisherNode in str(call) and 'Kingfisher' in str(call)
-            and 'injected Kingfisher generation failure' in str(call)
+            and 'injected failure before repository registration' in str(call)
+            for call in warning.call_args_list))
+
+        # A ship registered in the repository before generate() throws is found and rolled back.
+        with patch.object(shipManagerModule.random, 'random', return_value=0.5), \
+                patch.object(shipManager.notify, 'warning') as warning:
+            result = shipManager._upkeepFlagshipPop(task)
+        self.assertEqual(result, 'again')
+        self.assertEqual(task.delayTime, 135.0)
+        self.assertIn(partialShip.doId, shipManager.air.doId2do)
+        self.assertNotIn(partialShip, shipManager.npcShips)
+        self.assertIs(shipManager.spawnNodeShips[kingfisherNode], partialShip)
+        self.assertIs(shipManager.spawnNodeCleanupPending[kingfisherNode], partialShip)
+        partialShip.requestDelete.assert_called_once_with()
+        self.assertTrue(any(kingfisherNode in str(call) and 'injected failure after repository registration' in str(call)
             for call in warning.call_args_list))
         self.assertTrue(any(kingfisherNode in str(call) and 'injected delete request failure' in str(call)
             for call in warning.call_args_list))
+        self.assertEqual(sum(ship.shipClass == ShipGlobals.EITC_BARRACUDA for ship in spawned), 1)
 
-        # A failed rollback is retried; the node does not duplicate while cleanup is in flight.
+        # An accepted delete request may be asynchronous; keep the live partial mapped to
+        # its node over multiple ticks to avoid a duplicate while waiting for delete ack.
         with patch.object(shipManagerModule.random, 'random', return_value=0.5):
             result = shipManager._upkeepFlagshipPop(task)
         self.assertEqual(result, 'again')
         self.assertEqual(task.delayTime, 135.0)
+        self.assertEqual(partialShip.requestDelete.call_count, 2)
+        self.assertFalse(deleted[0])
+        self.assertIn(partialShip.doId, shipManager.air.doId2do)
+        self.assertNotIn(kingfisherNode, shipManager.spawnNodeCleanupPending)
+        with patch.object(shipManagerModule.random, 'random', return_value=0.5):
+            result = shipManager._upkeepFlagshipPop(task)
+        self.assertEqual(result, 'again')
+        self.assertEqual(task.delayTime, 135.0)
+        self.assertEqual(partialShip.requestDelete.call_count, 2)
         self.assertEqual(sum(ship.shipClass == ShipGlobals.EITC_BARRACUDA for ship in spawned), 1)
 
-        # Once cleanup completes, the failed Kingfisher node retries on the next cycle.
+        # Once the delete acknowledgement arrives, the node can retry its spawn.
+        deleted[0] = True
+        shipManager.removeFlagship(partialShip)
+        shipManager.air.doId2do.pop(partialShip.doId)
         with patch.object(shipManagerModule.random, 'random', return_value=0.5):
             result = shipManager._upkeepFlagshipPop(task)
         self.assertEqual(result, 'again')
         self.assertEqual(task.delayTime, 135.0)
         self.assertEqual(partialShip.requestDelete.call_count, 2)
         self.assertEqual(sum(ship.shipClass == ShipGlobals.NAVY_KINGFISHER for ship in spawned), 1)
+
+    def test_failure_after_npc_ship_tracking_cleans_partial_ship(self):
+        shipManager = self.makeShipManager()
+        shipManager.air.shipManager = shipManager
+        shipManager.air.doId2do = {}
+        partialShip = makeShip(cls=NPCShipAI, doId=9002, air=shipManager.air, npcShip=1,
+            shipClass=ShipGlobals.NAVY_KINGFISHER)
+        shipManager.air.doId2do.pop(partialShip.doId)
+
+        def deletePartialShip():
+            shipManager.removeShip(partialShip)
+            shipManager.air.doId2do.pop(partialShip.doId, None)
+
+        partialShip.requestDelete = Mock(side_effect=deletePartialShip)
+        spawned = []
+
+        def spawnEnemyShip(shipClass, isFlagship=False, pos=None, patrolRoute=None):
+            if shipClass == ShipGlobals.NAVY_KINGFISHER:
+                shipManager.air.doId2do[partialShip.doId] = partialShip
+                shipManager.addShip(partialShip)
+                raise RuntimeError('injected failure after NPCShipAI.generate tracking')
+
+            ship = SimpleNamespace(shipClass=shipClass, isFlagship=isFlagship, pos=pos,
+                route=patrolRoute, isEmpty=lambda: False, isDeleted=lambda: False)
+            spawned.append(ship)
+            return ship
+
+        shipManager._spawnEnemyShip = spawnEnemyShip
+        task = SimpleNamespace(again='again')
+        self.assertEqual(shipManager._upkeepFlagshipPop(task), 'again')
+
+        partialShip.requestDelete.assert_called_once_with()
+        self.assertNotIn(partialShip, shipManager.npcShips)
+        self.assertIn(ShipGlobals.EITC_BARRACUDA, [ship.shipClass for ship in spawned])
 
 
 class PatrolRouteTests(_TaskPatchedTestCase):
