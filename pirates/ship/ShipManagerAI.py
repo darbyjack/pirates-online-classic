@@ -1,5 +1,6 @@
 import math
 import random
+import traceback
 
 from direct.directnotify import DirectNotifyGlobal
 from direct.showbase.DirectObject import DirectObject
@@ -85,6 +86,7 @@ class ShipManagerAI:
         # the world's ship spawn nodes, and the ship each one has out at sea:
         self.shipSpawnNodes = None
         self.spawnNodeShips = {}
+        self.spawnNodeCleanupPending = {}
         self.islandAvoidSpheres = None
         self.krakenSummoner = None
 
@@ -484,8 +486,31 @@ class ShipManagerAI:
         return self.shipSpawnNodes
 
     def _spawnNodeShip(self, spawnNode):
-        ship = self._spawnEnemyShip(spawnNode['shipClass'], isFlagship=spawnNode['flagship'],
-            pos=spawnNode['route'][0], patrolRoute=spawnNode['route'])
+        existingShips = set(self.npcShips)
+        try:
+            ship = self._spawnEnemyShip(spawnNode['shipClass'], isFlagship=spawnNode['flagship'],
+                pos=spawnNode['route'][0], patrolRoute=spawnNode['route'])
+        except Exception as e:
+            self.notify.warning('Exception spawning flagship node %s (%s): %s\n%s' % (
+                spawnNode['uid'], ShipClassNames.get(spawnNode['shipClass'],
+                    str(spawnNode['shipClass'])), e, traceback.format_exc()))
+
+            # A generated NPCShipAI is tracked before its full ship setup finishes. Keep
+            # partially generated ships mapped to this node until deletion completes, so
+            # later upkeep passes cannot create a duplicate while rollback is in flight.
+            for partialShip in self.npcShips - existingShips:
+                self.spawnNodeShips[spawnNode['uid']] = partialShip
+                try:
+                    partialShip.requestDelete()
+                except Exception as cleanupError:
+                    self.spawnNodeCleanupPending[spawnNode['uid']] = partialShip
+                    self.notify.warning('Exception cleaning up partial flagship node %s (%s, doId %s): %s\n%s' % (
+                        spawnNode['uid'], ShipClassNames.get(spawnNode['shipClass'],
+                            str(spawnNode['shipClass'])), getattr(partialShip, 'doId', 'unknown'),
+                        cleanupError, traceback.format_exc()))
+
+            return None
+
         if ship:
             self.spawnNodeShips[spawnNode['uid']] = ship
 
@@ -502,7 +527,27 @@ class ShipManagerAI:
         spawnNodes = self.getShipSpawnNodes()
         if spawnNodes:
             for spawnNode in spawnNodes:
-                ship = self.spawnNodeShips.get(spawnNode['uid'])
+                uid = spawnNode['uid']
+                ship = self.spawnNodeShips.get(uid)
+                pendingCleanup = self.spawnNodeCleanupPending.get(uid)
+                if pendingCleanup is not None:
+                    if pendingCleanup.isEmpty() or pendingCleanup.isDeleted():
+                        self.spawnNodeCleanupPending.pop(uid, None)
+                        if ship is pendingCleanup:
+                            self.spawnNodeShips.pop(uid, None)
+                    else:
+                        try:
+                            pendingCleanup.requestDelete()
+                        except Exception as e:
+                            self.notify.warning('Exception retrying cleanup for flagship node %s (%s, doId %s): %s\n%s' % (
+                                uid, ShipClassNames.get(spawnNode['shipClass'],
+                                    str(spawnNode['shipClass'])),
+                                getattr(pendingCleanup, 'doId', 'unknown'), e, traceback.format_exc()))
+                            continue
+
+                        self.spawnNodeCleanupPending.pop(uid, None)
+                        continue
+
                 if ship is None or ship.isEmpty() or ship.isDeleted():
                     self._spawnNodeShip(spawnNode)
 
@@ -605,6 +650,7 @@ class ShipManagerAI:
 
         self.shipSpawnNodes = None
         self.spawnNodeShips = {}
+        self.spawnNodeCleanupPending = {}
         self.islandAvoidSpheres = None
 
         if self.NPCShipUpkeepTask is not None:

@@ -1787,6 +1787,80 @@ class ShipSpawnNodeTests(unittest.TestCase):
         self.assertEqual(len(ships), 13)
         self.assertEqual(ships[-1].shipClass, ships[0].shipClass)
 
+    def test_failed_flagship_node_is_cleaned_up_and_later_nodes_spawn(self):
+        from pirates.ship import ShipManagerAI as shipManagerModule
+
+        shipManager = self.makeShipManager()
+        shipManager.air.shipManager = shipManager
+        shipManager.air.doId2do = {}
+        partialShip = makeShip(cls=NPCShipAI, doId=9001, air=shipManager.air, npcShip=1,
+            shipClass=ShipGlobals.NAVY_KINGFISHER)
+        deleted = [False]
+        partialShip.isEmpty = lambda: deleted[0]
+        partialShip.isDeleted = lambda: deleted[0]
+        cleanupAttempts = [0]
+
+        def deletePartialShip():
+            cleanupAttempts[0] += 1
+            if cleanupAttempts[0] == 1:
+                raise RuntimeError('injected delete request failure')
+            deleted[0] = True
+            shipManager.removeFlagship(partialShip)
+
+        partialShip.requestDelete = Mock(side_effect=deletePartialShip)
+        spawned = []
+
+        def spawnEnemyShip(shipClass, isFlagship=False, pos=None, patrolRoute=None):
+            if shipClass == ShipGlobals.NAVY_KINGFISHER and not spawned:
+                shipManager.addShip(partialShip)
+                raise RuntimeError('injected Kingfisher generation failure')
+
+            ship = SimpleNamespace(shipClass=shipClass, isFlagship=isFlagship, pos=pos,
+                route=patrolRoute, isEmpty=lambda: False, isDeleted=lambda: False)
+            spawned.append(ship)
+            return ship
+
+        shipManager._spawnEnemyShip = spawnEnemyShip
+        task = SimpleNamespace(again='again')
+        with patch.object(shipManagerModule.random, 'random', return_value=0.5), \
+                patch.object(shipManager.notify, 'warning') as warning:
+            result = shipManager._upkeepFlagshipPop(task)
+
+        self.assertEqual(result, 'again')
+        self.assertEqual(task.delayTime, 135.0)
+        partialShip.requestDelete.assert_called_once_with()
+        self.assertIn(partialShip, shipManager.npcShips)
+        self.assertIn(ShipGlobals.EITC_BARRACUDA,
+            [ship.shipClass for ship in spawned])
+        kingfisherNode = '1185235968.0dxschafe0'
+        self.assertIs(shipManager.spawnNodeShips[kingfisherNode], partialShip)
+        barracudaNode = '1185236224.0dxschafe3'
+        barracuda = shipManager.spawnNodeShips[barracudaNode]
+        self.assertEqual(barracuda.shipClass, ShipGlobals.EITC_BARRACUDA)
+        self.assertTrue(barracuda.isFlagship)
+        self.assertEqual(tuple(round(pos, 3) for pos in barracuda.route[0]),
+            (-20880.082, 16510.27))
+        self.assertTrue(any(kingfisherNode in str(call) and 'Kingfisher' in str(call)
+            and 'injected Kingfisher generation failure' in str(call)
+            for call in warning.call_args_list))
+        self.assertTrue(any(kingfisherNode in str(call) and 'injected delete request failure' in str(call)
+            for call in warning.call_args_list))
+
+        # A failed rollback is retried; the node does not duplicate while cleanup is in flight.
+        with patch.object(shipManagerModule.random, 'random', return_value=0.5):
+            result = shipManager._upkeepFlagshipPop(task)
+        self.assertEqual(result, 'again')
+        self.assertEqual(task.delayTime, 135.0)
+        self.assertEqual(sum(ship.shipClass == ShipGlobals.EITC_BARRACUDA for ship in spawned), 1)
+
+        # Once cleanup completes, the failed Kingfisher node retries on the next cycle.
+        with patch.object(shipManagerModule.random, 'random', return_value=0.5):
+            result = shipManager._upkeepFlagshipPop(task)
+        self.assertEqual(result, 'again')
+        self.assertEqual(task.delayTime, 135.0)
+        self.assertEqual(partialShip.requestDelete.call_count, 2)
+        self.assertEqual(sum(ship.shipClass == ShipGlobals.NAVY_KINGFISHER for ship in spawned), 1)
+
 
 class PatrolRouteTests(_TaskPatchedTestCase):
 
