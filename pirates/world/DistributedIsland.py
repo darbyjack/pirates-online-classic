@@ -205,6 +205,7 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             self.removeIslandGridSphere()
             if self.hasTunnelsOnRadar:
                 self.handleTunnelsOnRadar(False)
+            self.unloadConnectors()
 
         DistributedGameArea.DistributedGameArea.turnOff(self)
         DistributedCartesianGrid.DistributedCartesianGrid.turnOff(self)

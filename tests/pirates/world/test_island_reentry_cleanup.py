@@ -235,6 +235,43 @@ class BlockerResetTests(unittest.TestCase):
             self.assertEqual(len(area.blockerColls), 2)
 
 
+class CachedIslandConnectorTests(unittest.TestCase):
+
+    def test_cached_turn_off_releases_connector_interests(self):
+        island = DistributedIsland.__new__(DistributedIsland)
+        island.stopCustomEffects = Mock()
+        island.doId = 42
+        island.lastZoneLevel = 0
+        island.hasTunnelsOnRadar = False
+        island.removeIslandGridSphere = Mock()
+        island._DistributedGameArea__onOffState = True
+        connector = Mock()
+        island.connectors = {17: connector}
+        island.connectorInterests = {17}
+        island.links = [[17, 101, 8127]]
+        island.acceptOnce = Mock()
+        island.cr = SimpleNamespace(doId2do={})
+        localAvatar = SimpleNamespace(
+            clearInterestNamed=Mock(),
+            setInterest=Mock())
+
+        with patch.object(gameAreaModule.DistributedGameArea, 'turnOff'), \
+                patch.object(islandModule.DistributedCartesianGrid.DistributedCartesianGrid, 'turnOff'), \
+                patch.object(islandModule.ZoneLOD.ZoneLOD, 'turnOff'), \
+                patch.object(gameAreaModule, 'localAvatar', localAvatar, create=True):
+            DistributedIsland.turnOff(island, cache=True)
+            self.assertEqual(island.connectorInterests, set())
+            self.assertEqual(island.connectors, {})
+            connector.setLoadedArea.assert_called_once_with(None)
+            localAvatar.clearInterestNamed.assert_called_once_with(
+                'connectorInterestCleared', ['Connectors-42'])
+
+            DistributedGameArea.loadConnectors(island)
+
+        localAvatar.setInterest.assert_called_once_with(
+            101, 8127, ['Connectors-42'], 'connector-17')
+
+
 class FakeRecord:
     def __init__(self, node):
         self._node = node
