@@ -83,6 +83,10 @@ class DistributedGAConnectorAI(DistributedNodeAI):
         if not avatar:
             return
 
+        if config.GetBool('want-connector-trace', 0):
+            self.notify.info('[connector-trace] ai-private-request tunnel=%s uid=%s avatar=%s area=%s links=%s' %
+                (self.doId, self.uniqueId, avatar.doId, areaDoId, self.links[2]))
+
         area = self.air.doId2do.get(areaDoId)
         if not area:
             self.notify.warning('Cannot handle request private area for avatar: %d, '
@@ -123,6 +127,9 @@ class DistributedGAConnectorAI(DistributedNodeAI):
             return
 
         def _connectorInterestCallback():
+            if config.GetBool('want-connector-trace', 0):
+                self.notify.info('[connector-trace] ai-private-ready tunnel=%s avatar=%s area=%s world=%s zone=%s' %
+                    (self.doId, avatar.doId, area.doId, areaWorld.doId, area.zoneId))
             self.d_setPrivateArea(avatar.doId, areaWorld.doId, area.zoneId, area.doId, True)
 
         def _areaInterestCallback():

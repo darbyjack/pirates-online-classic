@@ -253,6 +253,10 @@ class GameAreaBuilderAI(ClientAreaBuilderAI):
             zoneId = gameArea.getZoneFromXYZ(locatorNode.getPos())
             gameArea.generateChildWithRequired(locatorNode, zoneId)
             gameArea.builder.addObject(locatorNode)
+            if config.GetBool('want-connector-trace', 0):
+                self.notify.info('[connector-trace] ai-create uid=%s doId=%s area=%s areaDoId=%s parent=%s zone=%s otherUid=%s' %
+                    (objKey, locatorNode.doId, gameArea.getUniqueId(), gameArea.doId,
+                     locatorNode.parentId, locatorNode.zoneId, locatorNode.getOtherLinkUid()))
 
             # update the game area's links
             links = gameArea.getLinks()

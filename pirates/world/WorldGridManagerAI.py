@@ -110,6 +110,9 @@ class GridInterestHandler(object):
 
         clientChannel = self.avatar.GetPuppetConnectionChannel(self.avatar.doId)
         self.air.clientAddInterest(clientChannel, interestHandle.context, self.parentObj.doId, interestHandle.zoneId, False)
+        if config.GetBool('want-connector-trace', 0):
+            self.notify.info('[connector-trace] ai-grid-add avatar=%s parent=%s zone=%s context=%s' %
+                (self.avatar.doId, self.parentObj.doId, interestHandle.zoneId, interestHandle.context))
         return interestHandle
 
     def _getRemoveClientChannel(self):
@@ -132,6 +135,9 @@ class GridInterestHandler(object):
 
         clientChannel = self._getRemoveClientChannel()
         self.air.clientRemoveInterest(clientChannel, interestHandle.context, False)
+        if config.GetBool('want-connector-trace', 0):
+            self.notify.info('[connector-trace] ai-grid-remove avatar=%s parent=%s zone=%s context=%s' %
+                (self.avatar.doId, self.parentObj.doId, interestHandle.zoneId, interestHandle.context))
         self.interestHandles.remove(interestHandle)
         self.contextAllocator.free(interestHandle.context)
 
@@ -427,6 +433,9 @@ class WorldGridManagerAI(object):
             gridInterests[areaWorld.doId] = gridInterestHandler
 
         if gridInterestHandler.hasInterestHandleByZoneId(zoneId):
+            if config.GetBool('want-connector-trace', 0):
+                self.notify.info('[connector-trace] ai-area-interest avatar=%s world=%s zone=%s state=already-open' %
+                    (avatar.doId, areaWorld.doId, zoneId))
             # the client can already see the area...
             callback()
             return
@@ -435,6 +444,10 @@ class WorldGridManagerAI(object):
         if interestHandle is None:
             callback()
             return
+
+        if config.GetBool('want-connector-trace', 0):
+            self.notify.info('[connector-trace] ai-area-interest avatar=%s world=%s zone=%s state=opened context=%s' %
+                (avatar.doId, areaWorld.doId, zoneId, interestHandle.context))
 
         gridInterestHandler._setInterestContextDoneCallback([interestHandle.context], callback,
             frames=self.AreaInterestTimeoutFrames)

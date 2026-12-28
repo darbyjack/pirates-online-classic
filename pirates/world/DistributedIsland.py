@@ -198,6 +198,12 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             icon = None
 
     def turnOff(self, cache = False):
+        if config.GetBool('want-connector-trace', 0):
+            self.notify.info('[connector-trace] island-off doId=%s uid=%s cache=%s level=%s links=%s tracked=%s resident=%s' %
+                (self.doId, self.uniqueId, cache, self.lastZoneLevel,
+                 self.links, sorted(getattr(self, 'connectorInterests', ())),
+                 sorted(getattr(self, 'connectors', ()))))
+
         self.stopCustomEffects()
         if not cache:
             self.setZoneLevelOuter()
@@ -212,6 +218,11 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
     @report(types=['frameCount', 'args'], dConfigParam=['want-connector-report', 'want-death-debug'])
     def turnOn(self, av = None):
+
+        if config.GetBool('want-connector-trace', 0):
+            self.notify.info('[connector-trace] island-on doId=%s uid=%s avatar=%s level=%s tracked=%s' %
+                (self.doId, self.uniqueId, bool(av), self.lastZoneLevel,
+                 sorted(getattr(self, 'connectorInterests', ()))))
 
         self.startCustomEffects()
         if self.lastZoneLevel == 0:
@@ -228,6 +239,10 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             self.addObjectToGrid(av)
             self.setZoneLevel(0)
             self.loadConnectors()
+            if config.GetBool('want-connector-trace', 0):
+                self.notify.info('[connector-trace] island-load-connectors doId=%s uid=%s links=%s tracked=%s resident=%s' %
+                    (self.doId, self.uniqueId, self.links,
+                     sorted(self.connectorInterests), sorted(self.connectors)))
 
         DistributedGameArea.DistributedGameArea.turnOn(self)
         DistributedCartesianGrid.DistributedCartesianGrid.turnOn(self, av)
@@ -282,6 +297,10 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             self.retrieveCacheData()
             self.playAnims()
             self.loadConnectors()
+            if config.GetBool('want-connector-trace', 0):
+                self.notify.info('[connector-trace] island-zone-load doId=%s uid=%s links=%s tracked=%s resident=%s' %
+                    (self.doId, self.uniqueId, self.links,
+                     sorted(self.connectorInterests), sorted(self.connectors)))
             self.listenForLocationSphere()
             self.setupIslandGridSphere()
             base.musicMgr.request(self.getMusicName(), priority = -1, volume = 0.6)
@@ -328,6 +347,10 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
             self.islandObjectsLoaded = False
             self.handleExitGameArea()
             self.unloadConnectors()
+            if config.GetBool('want-connector-trace', 0):
+                self.notify.info('[connector-trace] island-zone-unload doId=%s uid=%s links=%s tracked=%s resident=%s' %
+                    (self.doId, self.uniqueId, self.links,
+                     sorted(self.connectorInterests), sorted(self.connectors)))
             self.cleanupIslandData()
             self.stopListenForLocationSphere()
             self.removeIslandGridSphere()
@@ -479,9 +502,18 @@ class DistributedIsland(DistributedGameArea.DistributedGameArea, DistributedCart
 
     @report(types=['frameCount', 'args'], dConfigParam=['want-jail-report'])
     def setLinks(self, links):
+        if config.GetBool('want-connector-trace', 0):
+            self.notify.info('[connector-trace] island-links-received doId=%s uid=%s incoming=%s level=%s' %
+                (self.doId, self.uniqueId, links, self.lastZoneLevel))
+
         DistributedGameArea.DistributedGameArea.setLinks(self, links)
         if self.lastZoneLevel == 0:
             self.loadConnectors()
+
+        if config.GetBool('want-connector-trace', 0):
+            self.notify.info('[connector-trace] island-links-current doId=%s uid=%s links=%s tracked=%s resident=%s' %
+                (self.doId, self.uniqueId, self.links,
+                 sorted(self.connectorInterests), sorted(self.connectors)))
 
     def setModelPath(self, modelPath):
         self.modelPath = modelPath

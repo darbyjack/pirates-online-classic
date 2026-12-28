@@ -160,6 +160,10 @@ class DistributedGAConnector(DistributedNode.DistributedNode):
             self.geom.reparentTo(self)
 
     def setLinks(self, isExterior, exteriorUid, links):
+        if config.GetBool('want-connector-trace', 0):
+            self.notify.info('[connector-trace] client-tunnel-links doId=%s uid=%s exterior=%s otherUid=%s links=%s' %
+                (self.doId, self.uniqueId, isExterior, exteriorUid, links))
+
         self.notify.debug('%s(%s) setLinks %s %s' % (self, self.doId, isExterior, links))
         self.isExterior = isExterior
         self.exteriorUid = exteriorUid
