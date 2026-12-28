@@ -35,6 +35,11 @@ class DistributedGAConnectorAI(DistributedNodeAI):
         return self.modelPath
 
     def setLinks(self, isExterior, exteriorUid, links):
+        if config.GetBool('want-connector-trace', 0):
+            self.notify.info('[connector-trace] ai-tunnel-links doId=%s uid=%s parent=%s zone=%s exterior=%s otherUid=%s links=%s' %
+                (self.doId, self.uniqueId, self.parentId, self.zoneId,
+                 isExterior, exteriorUid, links))
+
         self.links = [isExterior, exteriorUid, links]
 
     def d_setLinks(self, isExterior, exteriorUid, links):

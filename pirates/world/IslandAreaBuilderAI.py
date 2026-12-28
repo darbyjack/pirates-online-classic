@@ -67,8 +67,12 @@ class IslandAreaBuilderAI(GameAreaBuilderAI):
             parent.setParentInstance(world)
             world.addSubInstance(parent)
 
-        parent.generateChildWithRequired(gameArea, self.air.allocateZone())
+        zoneId = self.air.allocateZone()
+        parent.generateChildWithRequired(gameArea, zoneId)
         parent.builder.addObject(gameArea)
+        if config.GetBool('want-connector-trace', 0):
+            self.notify.info('[connector-trace] ai-area-create uid=%s doId=%s parent=%s parentDoId=%s zone=%s file=%s' %
+                (objKey, gameArea.doId, parent.getUniqueId(), parent.doId, zoneId, areaFile))
         self.air.worldCreator.linkManager.registerLinkData(objKey)
 
         def createConnectorLocatorNode(objKey, objectData):
